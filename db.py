@@ -739,14 +739,28 @@ def create_company(data: dict[str, Any], user_id: int | None = None) -> int:
         return company_id
 
 
-def update_company(company_id: int, data: dict[str, Any], user_id: int) -> None:
+def update_company(company_id: int, data: dict[str, Any], user_id: int | None = None) -> None:
+    name = str(data.get("name") or data.get("display_name_zh") or data.get("display_name_en") or "").strip()
+    if not name:
+        raise ValueError("Company name is required.")
     with connect() as conn:
         before = dict(conn.execute("SELECT * FROM companies WHERE id = ?", (company_id,)).fetchone())
         conn.execute(
             """
-            UPDATE companies SET industry = ?, impact_theme = ?, status = ?, notes = ?, updated_at = ? WHERE id = ?
+            UPDATE companies
+            SET display_name_en = ?, display_name_zh = ?, industry = ?, impact_theme = ?, status = ?, notes = ?, updated_at = ?
+            WHERE id = ?
             """,
-            (data["industry"], data["impact_theme"], data["status"], data.get("notes", ""), now(), company_id),
+            (
+                str(data.get("display_name_en") or name).strip(),
+                str(data.get("display_name_zh") or name).strip(),
+                str(data.get("industry") or "").strip(),
+                str(data.get("impact_theme") or "").strip(),
+                str(data.get("status") or before.get("status") or "Active").strip(),
+                str(data.get("notes") or "").strip(),
+                now(),
+                company_id,
+            ),
         )
         log(conn, user_id, "company_edit", "company", company_id, before, data)
 
@@ -758,11 +772,86 @@ def archive_company(company_id: int, user_id: int) -> None:
         log(conn, user_id, "company_archive", "company", company_id, before, {"archived": 1})
 
 
-def delete_company(company_id: int, user_id: int) -> None:
+def delete_company(company_id: int, user_id: int | None = None) -> None:
     with connect() as conn:
         before = dict(conn.execute("SELECT * FROM companies WHERE id = ?", (company_id,)).fetchone())
-        conn.execute("UPDATE companies SET deleted_at = ?, updated_at = ? WHERE id = ?", (now(), now(), company_id))
-        log(conn, user_id, "company_delete", "company", company_id, before, {"deleted_at": now()})
+        deleted_at = now()
+        conn.execute("UPDATE companies SET deleted_at = ?, updated_at = ? WHERE id = ?", (deleted_at, deleted_at, company_id))
+        log(conn, user_id, "company_delete", "company", company_id, before, {"deleted_at": deleted_at})
+
+
+def upsert_manual_financial_metric(company_id: int, period: str, scope: str, metric_code: str, value: float, user_id: int | None = None) -> None:
+    timestamp = now()
+    with connect() as conn:
+        existing = conn.execute(
+            """
+            SELECT * FROM financial_metrics
+            WHERE company_id = ? AND period = ? AND scope = ? AND metric_code = ? AND deleted_at IS NULL
+            """,
+            (company_id, period, scope, metric_code),
+        ).fetchone()
+        if existing:
+            before = dict(existing)
+            conn.execute(
+                """
+                UPDATE financial_metrics
+                SET raw_value = ?, normalized_value = ?, approved_value = ?, value = ?,
+                    review_status = 'Approved', updated_at = ?
+                WHERE id = ?
+                """,
+                (str(value), value, value, value, timestamp, existing["id"]),
+            )
+            metric_id = int(existing["id"])
+            action = "metric_manual_edit"
+        else:
+            before = None
+            metric_id = conn.execute(
+                """
+                INSERT INTO financial_metrics
+                (company_id, reporting_period, period, scope, metric_code, raw_value, normalized_value, value,
+                 source_label, extraction_method, confidence, review_status, approved_value, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'Manual Edit', 1, 'Approved', ?, ?, ?)
+                """,
+                (company_id, period, period, scope, metric_code, str(value), value, value, metric_code, value, timestamp, timestamp),
+            ).lastrowid
+            action = "metric_manual_create"
+        log(conn, user_id, action, "financial_metric", metric_id, before, {"company_id": company_id, "period": period, "scope": scope, "metric_code": metric_code, "value": value})
+        rebuild_alerts(conn)
+
+
+def delete_financial_metric_by_key(company_id: int, period: str, scope: str, metric_code: str, user_id: int | None = None) -> None:
+    deleted_at = now()
+    with connect() as conn:
+        rows = conn.execute(
+            """
+            SELECT * FROM financial_metrics
+            WHERE company_id = ? AND period = ? AND scope = ? AND metric_code = ? AND deleted_at IS NULL
+            """,
+            (company_id, period, scope, metric_code),
+        ).fetchall()
+        for row in rows:
+            before = dict(row)
+            conn.execute("UPDATE financial_metrics SET deleted_at = ?, updated_at = ? WHERE id = ?", (deleted_at, deleted_at, row["id"]))
+            log(conn, user_id, "metric_manual_delete", "financial_metric", row["id"], before, {"deleted_at": deleted_at})
+        rebuild_alerts(conn)
+
+
+def delete_financial_period(company_id: int, period: str, scope: str, user_id: int | None = None) -> int:
+    deleted_at = now()
+    with connect() as conn:
+        rows = conn.execute(
+            """
+            SELECT * FROM financial_metrics
+            WHERE company_id = ? AND period = ? AND scope = ? AND deleted_at IS NULL
+            """,
+            (company_id, period, scope),
+        ).fetchall()
+        for row in rows:
+            before = dict(row)
+            conn.execute("UPDATE financial_metrics SET deleted_at = ?, updated_at = ? WHERE id = ?", (deleted_at, deleted_at, row["id"]))
+            log(conn, user_id, "financial_period_delete", "financial_metric", row["id"], before, {"deleted_at": deleted_at, "period": period, "scope": scope})
+        rebuild_alerts(conn)
+        return len(rows)
 
 
 def approve_metric(metric_id: int, final_value: float, user_id: int, comment: str = "") -> None:
@@ -798,8 +887,8 @@ def edit_metric(metric_id: int, final_value: float, user_id: int, approve: bool 
         review_status = "Approved" if approve else "Pending"
         approved = final_value if approve else None
         conn.execute(
-            "UPDATE financial_metrics SET normalized_value = ?, approved_value = ?, review_status = ?, updated_at = ? WHERE id = ?",
-            (final_value, approved, review_status, now(), metric_id),
+            "UPDATE financial_metrics SET normalized_value = ?, approved_value = ?, value = ?, review_status = ?, updated_at = ? WHERE id = ?",
+            (final_value, approved, final_value, review_status, now(), metric_id),
         )
         conn.execute(
             "UPDATE review_items SET final_value = ?, status = ? WHERE metric_id = ?",

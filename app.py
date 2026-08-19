@@ -93,7 +93,7 @@ def css() -> None:
         .step .num {{ color:{PALETTE['aqua']}; font-weight:780; font-size:.78rem; }}
         .success-state {{ border-top:3px solid {PALETTE['aqua']}; background:#FFFFFF; padding:1.6rem 0 1rem; margin-top:1rem; }}
         .success-mark {{ color:{PALETTE['aqua']}; font-size:2.2rem; font-weight:800; line-height:1; }}
-        .directory-header, .directory-row {{ display:grid; grid-template-columns:1.2fr .9fr .9fr .85fr .8fr .65fr .55fr; gap:.75rem; align-items:center; }}
+        .directory-header, .directory-row {{ display:grid; grid-template-columns:1.15fr .8fr .85fr .75fr .75fr .55fr .45fr .95fr; gap:.75rem; align-items:center; }}
         .directory-header {{ background:{PALETTE['aqua_soft']}; color:{PALETTE['navy']}; font-weight:730; padding:.74rem .85rem; border-top:1px solid {PALETTE['line']}; border-bottom:1px solid {PALETTE['line']}; }}
         .directory-row {{ background:#FFFFFF; padding:.76rem .85rem; border-bottom:1px solid {PALETTE['line']}; }}
         .directory-name {{ font-weight:760; color:{PALETTE['navy']}; }}
@@ -154,6 +154,16 @@ def lang() -> str:
 
 def tr(key: str, **kwargs: object) -> str:
     return t(key, lang(), **kwargs)
+
+
+def current_user_id() -> int | None:
+    user = st.session_state.get("user") or {}
+    try:
+        user_id = int(user.get("id"))
+    except (TypeError, ValueError):
+        return None
+    existing = db.query_df("SELECT id FROM users WHERE id = ?", (user_id,))
+    return user_id if not existing.empty else None
 
 
 def navigate_to(page: str, company_id: int | None = None) -> None:
@@ -474,6 +484,28 @@ def render_company_form(form_key: str) -> int | None:
     return company_id
 
 
+def render_company_edit_form(company: pd.Series | dict[str, Any], form_key: str) -> bool:
+    with st.form(form_key):
+        name = st.text_input(tr("company_name_required"), value=company_name(company))
+        industry = st.text_input(tr("industry"), value=str(company.get("industry") or ""))
+        impact_theme = st.text_input(tr("impact_theme"), value=str(company.get("impact_theme") or ""))
+        status = st.text_input(tr("status"), value=str(company.get("status") or "Active"))
+        notes = st.text_area(tr("notes"), value=str(company.get("notes") or ""))
+        submitted = st.form_submit_button(tr("update_company"))
+    if not submitted:
+        return False
+    if not name.strip():
+        st.warning(tr("company_name_required"))
+        return False
+    db.update_company(
+        int(company["id"]),
+        {"name": name, "industry": industry, "impact_theme": impact_theme, "status": status, "notes": notes},
+        current_user_id(),
+    )
+    st.success(tr("company_updated"))
+    return True
+
+
 def portfolio_page() -> None:
     companies = db.get_companies()
     if companies.empty:
@@ -494,10 +526,10 @@ def portfolio_page() -> None:
     status = update_status_frame(st.session_state.selected_quarter)
     if not status.empty:
         rows = rows.merge(status[["company_id", tr("latest_period"), tr("last_csv_upload"), tr("status")]], left_on="id", right_on="company_id", how="left")
-    headers = [tr("company"), tr("industry"), tr("impact_theme"), tr("latest_period"), tr("last_updated"), tr("status"), tr("view_short")]
+    headers = [tr("company"), tr("industry"), tr("impact_theme"), tr("latest_period"), tr("last_updated"), tr("status"), tr("view_short"), tr("actions")]
     st.markdown("<div class='directory-header'>" + "".join(f"<div>{h}</div>" for h in headers) + "</div>", unsafe_allow_html=True)
     for _, row in rows.iterrows():
-        cols = st.columns([1.2, .9, .9, .85, .8, .65, .55])
+        cols = st.columns([1.15, .8, .85, .75, .75, .55, .45, .95])
         with cols[0]:
             st.markdown(f"<div class='directory-name'>{row['name']}</div>", unsafe_allow_html=True)
         with cols[1]:
@@ -513,6 +545,22 @@ def portfolio_page() -> None:
         with cols[6]:
             if st.button(tr("view_short"), key=f"portfolio-open-{row['id']}"):
                 navigate_to("company_detail", int(row["id"]))
+        with cols[7]:
+            edit_col, delete_col = st.columns(2)
+            with edit_col:
+                with st.popover(tr("edit"), use_container_width=True):
+                    if render_company_edit_form(row, f"portfolio-edit-company-{row['id']}"):
+                        st.rerun()
+            with delete_col:
+                with st.popover(tr("delete"), use_container_width=True):
+                    st.warning(tr("cannot_undo"))
+                    confirm = st.checkbox(tr("confirm_delete_company"), key=f"portfolio-delete-confirm-{row['id']}")
+                    if st.button(tr("delete_company"), key=f"portfolio-delete-company-{row['id']}", disabled=not confirm):
+                        db.delete_company(int(row["id"]), current_user_id())
+                        if st.session_state.get("selected_company_id") == int(row["id"]):
+                            st.session_state.selected_company_id = None
+                        st.success(tr("company_deleted"))
+                        st.rerun()
 
 
 def upload_page() -> None:
@@ -734,6 +782,7 @@ def company_detail_page() -> None:
 
     st.markdown(f"## {tr('financial_data')}")
     st.dataframe(financial_detail_table(available, period, scope), hide_index=True, width="stretch")
+    render_financial_data_management(int(company_id), period, scope, current)
 
     st.markdown(f"## {tr('data_update_history')}")
     uploads = db.get_company_upload_history(int(company_id))
@@ -854,6 +903,68 @@ def financial_detail_table(hist: pd.DataFrame, period: str, scope: str) -> pd.Da
             }
         )
     return pd.DataFrame(rows)
+
+
+def metric_editor_value(code: str, value: object) -> str:
+    if value is None or pd.isna(value):
+        return ""
+    numeric = float(value)
+    if code in RATIO_METRICS:
+        return f"{numeric * 100:.2f}%"
+    return f"{numeric:.6g}"
+
+
+def parse_metric_input(code: str, raw_value: str) -> float | None:
+    text = raw_value.strip()
+    if not text:
+        return None
+    is_percent = text.endswith("%")
+    clean = text[:-1] if is_percent else text
+    clean = clean.replace(",", "")
+    value = float(clean)
+    if code in RATIO_METRICS and (is_percent or abs(value) > 1):
+        value = value / 100
+    return value
+
+
+def render_financial_data_management(company_id: int, period: str, scope: str, current: pd.Series) -> None:
+    with st.expander(tr("manage_financial_data")):
+        st.markdown(f"### {tr('edit_current_period_data')}")
+        st.caption(tr("blank_deletes_metric"))
+        edited_values: dict[str, str] = {}
+        with st.form(f"financial-edit-{company_id}-{period}-{scope}"):
+            columns = st.columns(3)
+            for idx, code in enumerate(DETAIL_METRICS):
+                with columns[idx % 3]:
+                    edited_values[code] = st.text_input(metric_label(code, lang()), value=metric_editor_value(code, current.get(code)), key=f"financial-input-{company_id}-{period}-{scope}-{code}")
+            submitted = st.form_submit_button(tr("save_financial_data"))
+        if submitted:
+            parsed_values: dict[str, float | None] = {}
+            errors: list[str] = []
+            for code, raw_value in edited_values.items():
+                try:
+                    parsed_values[code] = parse_metric_input(code, raw_value)
+                except ValueError:
+                    errors.append(metric_label(code, lang()))
+            if errors:
+                st.error(", ".join(errors))
+            else:
+                for code, value in parsed_values.items():
+                    if value is None:
+                        db.delete_financial_metric_by_key(company_id, period, scope, code, current_user_id())
+                    else:
+                        db.upsert_manual_financial_metric(company_id, period, scope, code, value, current_user_id())
+                st.success(tr("financial_data_updated"))
+                st.rerun()
+
+        st.markdown(f"### {tr('delete_current_period_data')}")
+        st.warning(tr("cannot_undo"))
+        confirm_key = f"financial-period-delete-confirm-{company_id}-{period}-{scope}"
+        confirm = st.checkbox(tr("confirm_delete_period_data"), key=confirm_key)
+        if st.button(tr("delete_current_period_data"), key=f"financial-period-delete-{company_id}-{period}-{scope}", disabled=not confirm):
+            deleted_count = db.delete_financial_period(company_id, period, scope, current_user_id())
+            st.success(tr("period_data_deleted", count=deleted_count))
+            st.rerun()
 
 
 def render_performance_summary(hist: pd.DataFrame, period: str, scope: str) -> None:

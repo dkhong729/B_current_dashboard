@@ -158,6 +158,30 @@ def test_new_company_without_financial_data_has_no_available_periods(tmp_path, m
     assert db.get_company_metric_history(company_id, "revenue", "quarterly").empty
 
 
+def test_company_and_financial_data_can_be_edited_and_deleted(tmp_path, monkeypatch):
+    prepare_empty_db(tmp_path, monkeypatch)
+    company_id = db.create_company({"name": "原始公司", "industry": "教育科技"})
+    db.update_company(company_id, {"name": "更新公司", "industry": "醫療科技", "impact_theme": "健康", "status": "Active", "notes": "已更新"})
+    company = db.get_company(company_id)
+    assert company["display_name_zh"] == "更新公司"
+    assert company["industry"] == "醫療科技"
+
+    db.upsert_manual_financial_metric(company_id, "2026Q1", "quarterly", "revenue", 123.0)
+    assert db.get_company_metrics_for_period(company_id, "2026Q1", "quarterly")["revenue"] == 123.0
+    db.upsert_manual_financial_metric(company_id, "2026Q1", "quarterly", "revenue", 456.0)
+    assert db.get_company_metrics_for_period(company_id, "2026Q1", "quarterly")["revenue"] == 456.0
+    db.delete_financial_metric_by_key(company_id, "2026Q1", "quarterly", "revenue")
+    assert db.get_company_available_periods(company_id, "quarterly") == []
+
+    db.upsert_manual_financial_metric(company_id, "2026Q1", "quarterly", "revenue", 100.0)
+    db.upsert_manual_financial_metric(company_id, "2026Q1", "quarterly", "gross_margin", 0.4)
+    assert db.delete_financial_period(company_id, "2026Q1", "quarterly") == 2
+    assert db.get_company_available_periods(company_id, "quarterly") == []
+
+    db.delete_company(company_id)
+    assert db.get_companies().empty
+
+
 def test_language_switch_strings():
     assert t("portfolio_overview", "en") == "Portfolio Overview"
     assert t("portfolio_overview", "zh") == "投資組合總覽"
