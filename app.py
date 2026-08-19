@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import math
+import logging
+import hashlib
 from datetime import datetime
 from typing import Any
 
@@ -15,16 +17,21 @@ from i18n import metric_label, t
 
 
 st.set_page_config(page_title="B Current Portfolio Intelligence", page_icon="B", layout="wide", initial_sidebar_state="expanded")
+logger = logging.getLogger(__name__)
 
 PALETTE = {
-    "paper": "#FFFCF6",
+    "paper": "#F7FCFD",
     "white": "#FFFFFF",
-    "aqua": "#47CBD1",
-    "aqua_soft": "#E9FAFA",
-    "aqua_pale": "#F5FEFD",
-    "ink": "#173D42",
-    "muted": "#6F8588",
-    "line": "#DCEBE9",
+    "aqua": "#00BFD6",
+    "aqua_hover": "#00AFC7",
+    "cyan": "#4FD8E4",
+    "cyan_light": "#BDEFF3",
+    "aqua_soft": "#EAFBFC",
+    "aqua_pale": "#F7FCFD",
+    "navy": "#123F48",
+    "ink": "#173D45",
+    "muted": "#648087",
+    "line": "#D7EEF1",
     "green": "#2B8C73",
     "red": "#B8525F",
 }
@@ -35,38 +42,66 @@ def css() -> None:
         f"""
         <style>
         .stApp {{ background:{PALETTE['paper']}; color:{PALETTE['ink']}; }}
-        .block-container {{ max-width:1400px; padding-top:1.15rem; padding-bottom:3rem; }}
+        .block-container {{ max-width:1240px; padding-top:1.15rem; padding-bottom:3rem; }}
         section[data-testid="stSidebar"] {{ background:{PALETTE['white']}; border-right:1px solid {PALETTE['line']}; }}
-        h1 {{ color:{PALETTE['ink']}; font-size:2.65rem; line-height:1.05; font-weight:740; letter-spacing:0; margin-bottom:.3rem; }}
-        h2 {{ color:{PALETTE['ink']}; font-size:1.35rem; line-height:1.25; font-weight:710; letter-spacing:0; margin:2.2rem 0 .75rem; }}
-        h3 {{ color:{PALETTE['ink']}; font-size:1.05rem; line-height:1.3; font-weight:690; letter-spacing:0; }}
+        section[data-testid="stSidebar"] > div {{ width:232px; }}
+        h1 {{ color:{PALETTE['ink']}; font-size:2rem; line-height:1.12; font-weight:760; letter-spacing:0; margin-bottom:.3rem; }}
+        h2 {{ color:{PALETTE['ink']}; font-size:1.25rem; line-height:1.25; font-weight:730; letter-spacing:0; margin:2.7rem 0 .9rem; }}
+        h3 {{ color:{PALETTE['ink']}; font-size:1.08rem; line-height:1.3; font-weight:710; letter-spacing:0; }}
         p, div, label, span {{ font-size:15px; letter-spacing:0; }}
         .brand {{ color:{PALETTE['ink']}; font-size:1.45rem; font-weight:820; letter-spacing:.03em; }}
         .brand-small {{ color:{PALETTE['muted']}; font-size:.86rem; margin-top:.2rem; }}
-        .login-wrap {{ min-height:calc(100vh - 3rem); display:grid; align-items:center; }}
-        .login-inner {{ width:min(980px,94vw); margin:auto; display:grid; grid-template-columns:1.15fr .85fr; gap:4rem; align-items:center; }}
-        .login-line {{ font-size:3.15rem; line-height:1.04; color:{PALETTE['ink']}; font-weight:730; letter-spacing:0; margin:4.4rem 0 1rem; }}
-        .login-support {{ color:{PALETTE['muted']}; font-size:1.05rem; max-width:32rem; }}
-        .login-form {{ border-top:1px solid {PALETTE['line']}; padding-top:1.6rem; }}
+        .login-wrap {{ min-height:calc(100vh - 4rem); display:grid; align-items:center; }}
+        .login-inner {{ width:min(1080px,94vw); margin:auto; display:grid; grid-template-columns:56fr 44fr; gap:4.2rem; align-items:center; }}
+        .login-line {{ font-size:3.75rem; line-height:1.08; color:{PALETTE['navy']}; font-weight:760; letter-spacing:0; margin:2.8rem 0 1.1rem; max-width:34rem; }}
+        .login-support {{ color:{PALETTE['muted']}; font-size:1.1rem; line-height:1.75; max-width:27rem; }}
+        .login-accent {{ width:7.4rem; height:.34rem; background:{PALETTE['aqua']}; border-radius:999px; margin-top:2.2rem; box-shadow:3.2rem 0 0 {PALETTE['cyan_light']}; }}
+        .login-form {{ background:{PALETTE['white']}; border:1px solid {PALETTE['line']}; padding:2.2rem 2.1rem; box-shadow:0 22px 55px rgba(24,191,208,.11); }}
+        .login-form-title {{ font-size:1.55rem; font-weight:730; color:{PALETTE['navy']}; margin-bottom:1.35rem; }}
         .subtle {{ color:{PALETTE['muted']}; }}
         .eyebrow {{ color:{PALETTE['aqua']}; font-weight:760; font-size:.8rem; text-transform:uppercase; letter-spacing:.06em; }}
         .rule {{ border-top:1px solid {PALETTE['line']}; margin:1.25rem 0 1.6rem; }}
         .numbers {{ display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:1.4rem; align-items:end; margin:1.3rem 0 1.7rem; }}
         .number-block {{ border-top:1px solid {PALETTE['line']}; padding-top:.95rem; min-height:5.9rem; }}
-        .number-block .value {{ color:{PALETTE['ink']}; font-size:2.2rem; line-height:1; font-weight:760; }}
+        .number-block .value {{ color:{PALETTE['ink']}; font-size:2.35rem; line-height:1; font-weight:780; }}
         .number-block .label {{ color:{PALETTE['muted']}; margin-top:.4rem; }}
-        .empty-state {{ background:{PALETTE['aqua_pale']}; border-top:1px solid {PALETTE['line']}; border-bottom:1px solid {PALETTE['line']}; padding:2.5rem 0; margin-top:1.2rem; }}
+        .empty-state {{ border-top:2px solid {PALETTE['aqua']}; border-bottom:1px solid {PALETTE['line']}; padding:2.2rem 0; margin-top:1.2rem; background:linear-gradient(90deg,{PALETTE['aqua_pale']},#FFFFFF); }}
         .empty-state h2 {{ margin-top:0; font-size:1.75rem; }}
-        .workflow {{ display:flex; flex-wrap:wrap; gap:.55rem; margin:1rem 0 1.6rem; }}
-        .pill {{ border:1px solid {PALETTE['line']}; background:{PALETTE['white']}; border-radius:999px; padding:.42rem .75rem; color:{PALETTE['ink']}; }}
+        .stepper {{ display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:1rem; margin:1.1rem 0 1.8rem; }}
+        .step {{ border-top:2px solid {PALETTE['cyan_light']}; padding-top:.65rem; color:{PALETTE['ink']}; }}
+        .step.done {{ border-top-color:{PALETTE['aqua']}; }}
+        .step .num {{ color:{PALETTE['aqua']}; font-weight:780; font-size:.78rem; }}
+        .success-state {{ border-top:3px solid {PALETTE['aqua']}; background:#FFFFFF; padding:1.6rem 0 1rem; margin-top:1rem; }}
+        .success-mark {{ color:{PALETTE['aqua']}; font-size:2.2rem; font-weight:800; line-height:1; }}
+        .directory-header, .directory-row {{ display:grid; grid-template-columns:1.2fr .9fr .9fr .85fr .8fr .65fr .55fr; gap:.75rem; align-items:center; }}
+        .directory-header {{ background:{PALETTE['aqua_soft']}; color:{PALETTE['navy']}; font-weight:730; padding:.74rem .85rem; border-top:1px solid {PALETTE['line']}; border-bottom:1px solid {PALETTE['line']}; }}
+        .directory-row {{ background:#FFFFFF; padding:.76rem .85rem; border-bottom:1px solid {PALETTE['line']}; }}
+        .directory-name {{ font-weight:760; color:{PALETTE['navy']}; }}
+        .insight-list {{ border-top:1px solid {PALETTE['line']}; border-bottom:1px solid {PALETTE['line']}; padding:.8rem 0; }}
+        .insight-item {{ padding:.45rem 0; color:{PALETTE['ink']}; }}
+        .upload-panel {{ background:{PALETTE['white']}; border:1px dashed {PALETTE['aqua']}; padding:1.2rem; margin:1rem 0 1.2rem; }}
+        .upload-panel h3 {{ margin:.1rem 0 .35rem; }}
+        .status-header, .status-row {{ display:grid; grid-template-columns:1.35fr 1fr 1fr .8fr .78fr .78fr; gap:.8rem; align-items:center; }}
+        .status-header {{ background:{PALETTE['aqua_soft']}; color:{PALETTE['navy']}; font-weight:720; padding:.72rem .85rem; border-top:1px solid {PALETTE['line']}; border-bottom:1px solid {PALETTE['line']}; }}
+        .status-row {{ background:{PALETTE['white']}; padding:.72rem .85rem; border-bottom:1px solid {PALETTE['line']}; min-height:3.15rem; }}
+        .status-company {{ font-weight:730; color:{PALETTE['navy']}; }}
+        .badge {{ display:inline-flex; width:max-content; align-items:center; border-radius:999px; padding:.22rem .55rem; background:{PALETTE['aqua_soft']}; color:{PALETTE['navy']}; font-size:.82rem; font-weight:690; }}
         .soft-band {{ background:{PALETTE['aqua_pale']}; border-top:1px solid {PALETTE['line']}; border-bottom:1px solid {PALETTE['line']}; padding:1rem 0; margin:1.1rem 0 1.4rem; }}
         .stButton button {{ border-radius:999px; border:1px solid {PALETTE['line']}; color:{PALETTE['ink']}; background:{PALETTE['white']}; min-height:2.4rem; padding:.25rem 1rem; }}
         .stButton button:hover {{ border-color:{PALETTE['aqua']}; color:{PALETTE['ink']}; background:{PALETTE['aqua_soft']}; }}
         .primary-action button {{ background:{PALETTE['aqua']} !important; border-color:{PALETTE['aqua']} !important; color:white !important; }}
+        .stButton button:focus, .stTextInput input:focus, .stTextArea textarea:focus, .stSelectbox div[data-baseweb="select"] > div:focus-within {{ border-color:{PALETTE['aqua']} !important; box-shadow:0 0 0 1px {PALETTE['aqua']} !important; }}
         div[data-testid="stDataFrame"] {{ border:1px solid {PALETTE['line']}; border-radius:4px; overflow:hidden; }}
+        div[data-testid="stDataFrame"] [role="columnheader"] {{ background:{PALETTE['aqua_soft']} !important; }}
+        div[data-baseweb="radio"] div[aria-checked="true"] {{ border-color:{PALETTE['aqua']} !important; }}
+        div[data-baseweb="radio"] div[aria-checked="true"] div {{ background-color:{PALETTE['aqua']} !important; }}
+        .stCheckbox [data-baseweb="checkbox"] div[aria-checked="true"] {{ background:{PALETTE['aqua']} !important; border-color:{PALETTE['aqua']} !important; }}
+        .stTabs [data-baseweb="tab"][aria-selected="true"] {{ color:{PALETTE['navy']} !important; }}
+        .stTabs [data-baseweb="tab-highlight"] {{ background-color:{PALETTE['aqua']} !important; }}
+        a {{ color:{PALETTE['aqua_hover']} !important; }}
         section[data-testid="stSidebar"] div[role="radiogroup"] label {{ border-radius:999px; padding:.4rem .6rem; margin:.08rem 0; }}
         section[data-testid="stSidebar"] div[role="radiogroup"] label:has(input:checked) {{ background:{PALETTE['aqua_soft']}; border-left:3px solid {PALETTE['aqua']}; color:{PALETTE['ink']}; font-weight:720; }}
-        @media (max-width:900px) {{ .login-inner {{ grid-template-columns:1fr; gap:2rem; }} .numbers {{ grid-template-columns:1fr 1fr; }} h1 {{ font-size:2rem; }} .login-line {{ font-size:2.25rem; }} }}
+        @media (max-width:900px) {{ .login-inner {{ grid-template-columns:1fr; gap:2rem; }} .numbers, .stepper {{ grid-template-columns:1fr 1fr; }} h1 {{ font-size:2rem; }} .login-line {{ font-size:2.45rem; }} }}
         </style>
         """,
         unsafe_allow_html=True,
@@ -146,6 +181,15 @@ def date_fmt(value: object) -> str:
     return dt.strftime("%b %d, %Y").replace(" 0", " ")
 
 
+def datetime_fmt(value: object) -> str:
+    dt = parse_dt(value)
+    if dt is None:
+        return tr("never")
+    if lang() == "zh":
+        return dt.strftime("%Y/%m/%d %H:%M")
+    return dt.strftime("%b %d, %Y %H:%M").replace(" 0", " ")
+
+
 def days_since(value: object) -> str:
     dt = parse_dt(value)
     if dt is None:
@@ -164,8 +208,10 @@ def login_screen() -> None:
               <div class="brand-small">{tr('app_subtitle')}</div>
               <div class="login-line">{tr('login_line')}</div>
               <div class="login-support">{tr('login_support')}</div>
+              <div class="login-accent"></div>
             </div>
             <div class="login-form">
+              <div class="login-form-title">{tr('welcome_back')}</div>
         """,
         unsafe_allow_html=True,
     )
@@ -230,6 +276,14 @@ def number_row(items: list[tuple[str, str]]) -> None:
         html += f"<div class='number-block'><div class='value'>{value}</div><div class='label'>{label}</div></div>"
     html += "</div>"
     st.markdown(html, unsafe_allow_html=True)
+
+
+def stepper(completed: int = 0) -> None:
+    steps = ""
+    for idx in range(1, 5):
+        cls = "step done" if idx <= completed else "step"
+        steps += f"<div class='{cls}'><div class='num'>0{idx}</div><div>{tr(f'upload_step_{idx}')}</div></div>"
+    st.markdown(f"<div class='stepper'>{steps}</div>", unsafe_allow_html=True)
 
 
 def empty_state(title: str, body: str, action: str | None = None, page: str = "upload") -> None:
@@ -299,6 +353,26 @@ def update_status_frame(period: str) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
+def render_status_rows(status: pd.DataFrame) -> None:
+    headers = [tr("company"), tr("latest_period"), tr("last_csv_upload"), tr("days_since_update"), tr("status"), ""]
+    st.markdown("<div class='status-header'>" + "".join(f"<div>{h}</div>" for h in headers) + "</div>", unsafe_allow_html=True)
+    for _, row in status.iterrows():
+        cols = st.columns([1.35, 1, 1, .8, .78, .78])
+        with cols[0]:
+            st.markdown(f"<div class='status-company'>{row[tr('company')]}</div>", unsafe_allow_html=True)
+        with cols[1]:
+            st.write(row[tr("latest_period")])
+        with cols[2]:
+            st.write(row[tr("last_csv_upload")])
+        with cols[3]:
+            st.write(row[tr("days_since_update")])
+        with cols[4]:
+            st.markdown(f"<span class='badge'>{row[tr('status')]}</span>", unsafe_allow_html=True)
+        with cols[5]:
+            if st.button(tr("view_short"), key=f"status-open-{row['company_id']}"):
+                navigate_to("company_detail", int(row["company_id"]))
+
+
 def overview_page() -> None:
     period = st.session_state.selected_quarter
     companies = db.get_companies()
@@ -324,12 +398,7 @@ def overview_page() -> None:
     if status.empty:
         st.info(tr("empty_table_hint"))
     else:
-        st.dataframe(status.drop(columns=["company_id"]), hide_index=True, width="stretch")
-        cols = st.columns(min(len(status), 6))
-        for idx, (_, row) in enumerate(status.iterrows()):
-            with cols[idx % len(cols)]:
-                if st.button(row[tr("company")], key=f"overview-open-{row['company_id']}", width="stretch"):
-                    navigate_to("company_detail", int(row["company_id"]))
+        render_status_rows(status)
 
     st.markdown(f"## {tr('financial_performance')}")
     wide = db.get_portfolio_metrics(period, "quarterly")
@@ -379,7 +448,7 @@ def render_company_form(form_key: str) -> int | None:
     company_id = db.create_company({"name": name, "industry": industry, "impact_theme": impact_theme, "notes": notes})
     st.session_state.upload_company_id = company_id
     st.session_state.selected_company_id = company_id
-    st.success(tr("company_created"))
+    st.success(tr("company_created_named", name=name.strip()))
     return company_id
 
 
@@ -403,29 +472,33 @@ def portfolio_page() -> None:
     status = update_status_frame(st.session_state.selected_quarter)
     if not status.empty:
         rows = rows.merge(status[["company_id", tr("latest_period"), tr("last_csv_upload"), tr("status")]], left_on="id", right_on="company_id", how="left")
-    display = pd.DataFrame(
-        {
-            tr("company"): rows["name"],
-            tr("industry"): rows["industry"],
-            tr("impact_theme"): rows["impact_theme"],
-            tr("latest_period"): rows.get(tr("latest_period"), "-"),
-            tr("last_csv_upload"): rows.get(tr("last_csv_upload"), "-"),
-            tr("status"): rows.get(tr("status"), tr("no_data")),
-        }
-    )
-    st.dataframe(display, hide_index=True, width="stretch")
-    st.markdown("<div class='rule'></div>", unsafe_allow_html=True)
-    cols = st.columns(min(len(rows), 6))
-    for idx, (_, row) in enumerate(rows.iterrows()):
-        with cols[idx % len(cols)]:
-            if st.button(str(row["name"]), key=f"portfolio-open-{row['id']}", width="stretch"):
+    headers = [tr("company"), tr("industry"), tr("impact_theme"), tr("latest_period"), tr("last_updated"), tr("status"), tr("view_short")]
+    st.markdown("<div class='directory-header'>" + "".join(f"<div>{h}</div>" for h in headers) + "</div>", unsafe_allow_html=True)
+    for _, row in rows.iterrows():
+        cols = st.columns([1.2, .9, .9, .85, .8, .65, .55])
+        with cols[0]:
+            st.markdown(f"<div class='directory-name'>{row['name']}</div>", unsafe_allow_html=True)
+        with cols[1]:
+            st.write(row.get("industry") or "-")
+        with cols[2]:
+            st.write(row.get("impact_theme") or "-")
+        with cols[3]:
+            st.write(row.get(tr("latest_period"), "-"))
+        with cols[4]:
+            st.write(row.get(tr("last_csv_upload"), "-"))
+        with cols[5]:
+            st.markdown(f"<span class='badge'>{row.get(tr('status'), tr('no_data'))}</span>", unsafe_allow_html=True)
+        with cols[6]:
+            if st.button(tr("view_short"), key=f"portfolio-open-{row['id']}"):
                 navigate_to("company_detail", int(row["id"]))
 
 
 def upload_page() -> None:
     st.markdown(f"<p class='subtle'>{tr('upload_intro')}</p>", unsafe_allow_html=True)
-    workflow = "".join(f"<span class='pill'>{tr(f'upload_workflow_{idx}')}</span>" for idx in range(1, 6))
-    st.markdown(f"<div class='workflow'>{workflow}</div>", unsafe_allow_html=True)
+    if st.session_state.get("last_import_result"):
+        stepper(4)
+    else:
+        stepper(0)
     companies = db.get_companies()
     selected_company_id: int | None = st.session_state.get("upload_company_id")
     if companies.empty:
@@ -450,11 +523,36 @@ def upload_page() -> None:
 
     if not selected_company_id:
         return
-    uploaded = st.file_uploader(tr("upload_standardized_csv"), type=["csv"])
+    if st.session_state.get("last_import_result"):
+        render_import_success()
+        return
+    st.markdown(f"<div class='upload-panel'><h3>{tr('upload_standardized_csv')}</h3><p class='subtle'>{tr('upload_drop_text')}</p><p class='subtle'>{tr('upload_supported_text')}</p></div>", unsafe_allow_html=True)
+    uploaded = st.file_uploader(tr("upload_standardized_csv"), type=["csv"], label_visibility="collapsed")
     parsed: ParsedCSV | None = None
     if uploaded:
-        parsed = parse_upload_bytes(uploaded.getvalue(), uploaded.name)
-        st.session_state.parsed_csv = parsed
+        try:
+            raw_bytes = uploaded.getvalue()
+        except Exception:
+            logger.exception("Upload transport error")
+            st.error(tr("upload_transport_error"))
+            return
+        digest_key = f"{uploaded.name}:{hashlib.sha256(raw_bytes).hexdigest()}"
+        if st.session_state.get("uploaded_csv_key") != digest_key:
+            st.session_state.uploaded_csv_key = digest_key
+            st.session_state.uploaded_csv_name = uploaded.name
+            st.session_state.uploaded_csv_bytes = raw_bytes
+            st.session_state.parsed_csv = None
+        try:
+            parsed = parse_upload_bytes(st.session_state.uploaded_csv_bytes, st.session_state.uploaded_csv_name)
+            st.session_state.parsed_csv = parsed
+        except UnicodeDecodeError:
+            logger.exception("CSV encoding error")
+            st.error(tr("schema_invalid"))
+            return
+        except Exception:
+            logger.exception("Unexpected CSV processing error")
+            st.error(tr("unexpected_file_error"))
+            return
     elif isinstance(st.session_state.get("parsed_csv"), ParsedCSV):
         parsed = st.session_state.parsed_csv
     if parsed is None:
@@ -463,15 +561,18 @@ def upload_page() -> None:
     st.markdown(f"## {tr('validate_csv')}")
     number_row(
         [
-            (f"{parsed.periods[0]} - {parsed.periods[-1]}" if parsed.periods else "-", tr("recognized_periods")),
+            (f"{parsed.periods[0]} - {parsed.periods[-1]}" if parsed.periods else "-", tr("header_period_range")),
+            (f"{parsed.earliest_available_period} - {parsed.latest_available_period}" if parsed.available_periods else "-", tr("available_period_range")),
             (str(parsed.valid_value_count), tr("valid_values")),
             (str(parsed.missing_value_count), tr("missing_values")),
-            (parsed.file_hash[:10], tr("file_hash")),
         ]
     )
     for warning in parsed.warnings:
         st.warning(tr("csv_warning", message=warning) if lang() == "zh" else tr("csv_warning"))
-    st.success(tr("schema_valid")) if parsed.is_valid else st.error(tr("schema_invalid"))
+    if parsed.is_valid:
+        st.success(tr("schema_valid"))
+    else:
+        st.error(tr("schema_invalid"))
 
     st.markdown(f"## {tr('preview')}")
     tab_q, tab_c = st.tabs([tr("quarterly"), tr("cumulative")])
@@ -482,20 +583,61 @@ def upload_page() -> None:
 
     st.markdown("<div class='primary-action'>", unsafe_allow_html=True)
     if st.button(tr("import_data"), disabled=not parsed.is_valid, width="stretch"):
-        result = db.import_financial_csv(int(selected_company_id), parsed)
-        latest_period = db.get_latest_reporting_period(int(selected_company_id))
-        if latest_period:
-            st.session_state.selected_quarter = latest_period
-        st.session_state.selected_company_id = int(selected_company_id)
-        st.session_state.last_import_result = result
-        st.rerun()
+        try:
+            result = db.import_financial_csv(int(selected_company_id), parsed)
+            latest_period = db.get_latest_reporting_period(int(selected_company_id))
+            if latest_period:
+                st.session_state.selected_quarter = latest_period
+            st.session_state.selected_company_id = int(selected_company_id)
+            st.session_state.last_import_result = {
+                **result,
+                "company_id": int(selected_company_id),
+                "company_name": company_name(db.get_company(int(selected_company_id))),
+                "period_start": parsed.earliest_available_period or parsed.periods[0],
+                "period_end": parsed.latest_available_period or parsed.periods[-1],
+                "updated_at": db.now(),
+            }
+            st.session_state.parsed_csv = None
+            st.session_state.uploaded_csv_key = None
+            st.rerun()
+        except Exception:
+            logger.exception("Database import failed")
+            st.error(tr("database_error"))
     st.markdown("</div>", unsafe_allow_html=True)
 
-    result = st.session_state.pop("last_import_result", None)
-    if result:
-        st.success(tr("import_success", inserted=result["inserted"], updated=result["updated"], skipped=result["skipped"]))
+
+def render_import_success() -> None:
+    result = st.session_state.get("last_import_result") or {}
+    st.markdown(
+        f"""
+        <div class="success-state">
+          <div class="success-mark">✓</div>
+          <h2>{tr('import_complete_title')}</h2>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+    number_row(
+        [
+            (str(result.get("company_name", "-")), tr("imported_company")),
+            (f"{result.get('period_start', '-')} – {result.get('period_end', '-')}", tr("imported_period_range")),
+            (str(result.get("inserted", 0)), tr("inserted_rows")),
+            (str(result.get("updated", 0)), tr("updated_rows")),
+        ]
+    )
+    number_row([(str(result.get("skipped", 0)), tr("skipped_rows")), (datetime_fmt(result.get("updated_at")), tr("last_updated"))])
+    c1, c2 = st.columns([1, 1])
+    with c1:
+        st.markdown("<div class='primary-action'>", unsafe_allow_html=True)
         if st.button(tr("view_imported_company"), width="stretch"):
-            navigate_to("company_detail", int(selected_company_id))
+            company_id = int(result.get("company_id"))
+            st.session_state.last_import_result = None
+            navigate_to("company_detail", company_id)
+        st.markdown("</div>", unsafe_allow_html=True)
+    with c2:
+        if st.button(tr("return_to_overview"), width="stretch"):
+            st.session_state.last_import_result = None
+            navigate_to("overview")
 
 
 def humanize_preview(frame: pd.DataFrame) -> pd.DataFrame:
@@ -519,7 +661,7 @@ def company_detail_page() -> None:
     latest_upload = db.get_latest_upload(int(company_id))
     st.markdown(f"<div class='eyebrow'>{tr('company')}</div><h1>{company_name(company)}</h1>", unsafe_allow_html=True)
     st.markdown(
-        f"<p class='subtle'>{company.get('industry') or '-'} | {company.get('impact_theme') or '-'} | {tr('latest_reporting_period')}: {latest_period or '-'} | {tr('last_updated')}: {date_fmt(latest_upload['uploaded_at'] if latest_upload else None)}</p>",
+        f"<p class='subtle'>{tr('industry')}: {company.get('industry') or '-'} | {tr('impact_theme')}: {company.get('impact_theme') or '-'} | {tr('latest_reporting_period')}: {latest_period or '-'} | {tr('last_updated')}: {date_fmt(latest_upload['uploaded_at'] if latest_upload else None)} | {tr('data_status')}: {tr('current') if latest_period else tr('no_data')}</p>",
         unsafe_allow_html=True,
     )
     scope = st.radio(tr("quarter"), ["quarterly", "cumulative"], horizontal=True, format_func=lambda key: tr(key), label_visibility="collapsed")
@@ -530,14 +672,16 @@ def company_detail_page() -> None:
         return
     available = hist.dropna(how="all", subset=db.METRIC_CODES)
     latest = available.tail(1).iloc[0]
-    number_row(
-        [
-            (money(latest.get("revenue")), tr("revenue")),
-            (pct_fmt(latest.get("gross_margin")), tr("gross_margin")),
-            (money(latest.get("pretax_income")), tr("pretax_income")),
-            (money(latest.get("cash_and_cash_equivalents")), tr("cash_and_cash_equivalents")),
-        ]
-    )
+    st.markdown(f"## {tr('main_financial_metrics')}")
+    metric_items = [(format_metric_value(code, latest.get(code)), metric_label(code, lang())) for code in db.METRIC_CODES]
+    number_row(metric_items[:4])
+    number_row(metric_items[4:8])
+    number_row(metric_items[8:])
+
+    st.markdown(f"## {tr('performance_summary')}")
+    render_performance_summary(available)
+
+    st.markdown(f"## {tr('company_financial_trends')}")
     c1, c2 = st.columns(2)
     with c1:
         render_line_chart(hist, ["revenue", "gross_profit"], tr("revenue_and_gross_profit"), is_ratio=False)
@@ -549,7 +693,7 @@ def company_detail_page() -> None:
     with c4:
         render_line_chart(hist, ["cash_and_cash_equivalents"], tr("cash_trend"), is_ratio=False)
 
-    st.markdown(f"## {tr('sources_data')}")
+    st.markdown(f"## {tr('data_update_history')}")
     uploads = db.get_upload_history(int(company_id))
     if uploads.empty:
         st.info(tr("empty_table_hint"))
@@ -557,8 +701,55 @@ def company_detail_page() -> None:
         display = uploads[["filename", "uploaded_at", "row_count", "period_start", "period_end", "status"]].copy()
         display["uploaded_at"] = display["uploaded_at"].apply(date_fmt)
         display["status"] = display["status"].apply(lambda value: tr(str(value)) if str(value) in {"imported"} else str(value))
-        display = display.rename(columns={"filename": tr("filename"), "uploaded_at": tr("uploaded_at"), "row_count": tr("row_count"), "period_start": tr("recognized_periods"), "period_end": tr("latest_period"), "status": tr("status")})
+        display["period_range"] = display["period_start"].fillna("-") + " – " + display["period_end"].fillna("-")
+        display = display[["filename", "uploaded_at", "period_range", "period_end", "row_count", "status"]]
+        display = display.rename(columns={"filename": tr("filename"), "uploaded_at": tr("uploaded_at"), "period_range": tr("imported_period_range"), "period_end": tr("latest_period"), "row_count": tr("row_count"), "status": tr("status")})
         st.dataframe(display, hide_index=True, width="stretch")
+
+
+def format_metric_value(code: str, value: object) -> str:
+    if code in {"gross_margin", "pretax_margin"}:
+        return pct_fmt(value)
+    return money(value)
+
+
+def render_performance_summary(hist: pd.DataFrame) -> None:
+    insights = company_insights(hist)
+    if not insights:
+        st.info(tr("no_supported_insights"))
+        return
+    html = "<div class='insight-list'>" + "".join(f"<div class='insight-item'>{item}</div>" for item in insights) + "</div>"
+    st.markdown(html, unsafe_allow_html=True)
+
+
+def company_insights(hist: pd.DataFrame) -> list[str]:
+    if hist.empty:
+        return []
+    ordered = hist.sort_values("period", key=lambda s: s.map(db.period_sort_key)).reset_index(drop=True)
+    latest = ordered.iloc[-1]
+    pos = len(ordered) - 1
+    insights: list[str] = []
+    if pos >= 1:
+        prev = ordered.iloc[pos - 1]
+        qoq = db.calc_growth(latest.get("revenue"), prev.get("revenue"))
+        if not pd.isna(qoq):
+            insights.append(tr("revenue_qoq_sentence", direction=tr("increased" if qoq >= 0 else "declined"), value=pct_fmt(abs(qoq))))
+        gm_prev = prev.get("gross_margin")
+        gm_cur = latest.get("gross_margin")
+        if pd.notna(gm_prev) and pd.notna(gm_cur):
+            insights.append(tr("gross_margin_change_sentence", previous=pct_fmt(gm_prev), current=pct_fmt(gm_cur), direction=tr("improved" if gm_cur >= gm_prev else "decreased")))
+        cash_change = db.calc_growth(latest.get("cash_and_cash_equivalents"), prev.get("cash_and_cash_equivalents"))
+        if not pd.isna(cash_change):
+            insights.append(tr("cash_change_sentence", direction=tr("increased" if cash_change >= 0 else "declined"), value=pct_fmt(abs(cash_change))))
+    if pos >= 4:
+        prior = ordered.iloc[pos - 4]
+        yoy = db.calc_growth(latest.get("revenue"), prior.get("revenue"))
+        if not pd.isna(yoy):
+            insights.append(tr("revenue_yoy_sentence", direction=tr("increased" if yoy >= 0 else "declined"), value=pct_fmt(abs(yoy))))
+    pretax = latest.get("pretax_income")
+    if pd.notna(pretax):
+        insights.append(tr("pretax_positive_sentence") if float(pretax) >= 0 else tr("pretax_negative_sentence"))
+    return insights
 
 
 def render_line_chart(hist: pd.DataFrame, metrics: list[str], title: str, is_ratio: bool) -> None:

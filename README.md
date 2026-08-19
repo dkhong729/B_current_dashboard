@@ -15,6 +15,8 @@ The current ingestion flow expects an upstream process to produce a fixed-schema
 ## Run Locally
 
 ```bash
+python -m venv .venv
+.venv\Scripts\activate
 pip install -r requirements.txt
 streamlit run app.py
 ```
@@ -32,6 +34,17 @@ app.py
 ```
 
 Any non-empty username and password signs in for the local prototype.
+
+## Current MVP
+
+- Create portfolio companies.
+- Upload a standardized financial CSV.
+- Validate the schema, recognized quarter headers, and supported metrics.
+- Preview quarterly and cumulative values before import.
+- Import normalized financial metrics into SQLite.
+- Review Portfolio Overview, Portfolio Directory, and Company Financial Dashboard.
+- Switch between quarterly and cumulative history.
+- Use Traditional Chinese or English UI.
 
 ## Database
 

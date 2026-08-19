@@ -5,6 +5,7 @@ import hashlib
 import io
 import math
 import re
+import unicodedata
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -18,10 +19,10 @@ METRIC_ALIASES: dict[str, list[str]] = {
     "gross_profit": ["毛利", "gross profit", "\u7625\ueb8d\uf34a"],
     "gross_margin": ["毛利率", "gross margin", "\u7625\ueb8d\uf34a??"],
     "operating_expenses": ["營業費用", "operating expense", "opex", "\uee02\u5e73\u978e\u990c\ue713"],
-    "pretax_income": ["稅前淨利", "稅前損益", "pre-tax", "pretax", "\u8754\uf1af", "\u8754\ue394"],
-    "pretax_margin": ["稅前淨利率", "稅前損益率", "pretax margin", "pre-tax margin"],
-    "cash_and_cash_equivalents": ["現金及約當現金", "現金", "cash", "暸"],
-    "paid_in_capital": ["實收資本", "股本", "paid-in capital", "paid in capital"],
+    "pretax_income": ["稅前淨利", "稅前損益", "税前淨利", "税前損益", "pre-tax", "pretax", "\u8754\uf1af", "\u8754\ue394"],
+    "pretax_margin": ["稅前淨利率", "稅前損益率", "税前淨利率", "税前損益率", "pretax margin", "pre-tax margin"],
+    "cash_and_cash_equivalents": ["現金及約當現金", "現金和約當現金", "現金", "cash", "暸"],
+    "paid_in_capital": ["實收資本", "股本和資本公積", "股本", "資本公積", "paid-in capital", "paid in capital"],
     "retained_earnings": ["保留盈餘", "累積虧損", "retained earnings", "\u977d\uecc9"],
 }
 
@@ -34,6 +35,7 @@ class ParsedCSV:
     filename: str
     file_hash: str
     periods: list[str] = field(default_factory=list)
+    available_periods: list[str] = field(default_factory=list)
     cumulative: pd.DataFrame = field(default_factory=pd.DataFrame)
     quarterly: pd.DataFrame = field(default_factory=pd.DataFrame)
     warnings: list[str] = field(default_factory=list)
@@ -43,6 +45,18 @@ class ParsedCSV:
     @property
     def is_valid(self) -> bool:
         return bool(self.periods) and (not self.cumulative.empty or not self.quarterly.empty) and self.valid_value_count > 0
+
+    @property
+    def latest_header_period(self) -> str | None:
+        return self.periods[-1] if self.periods else None
+
+    @property
+    def earliest_available_period(self) -> str | None:
+        return self.available_periods[0] if self.available_periods else None
+
+    @property
+    def latest_available_period(self) -> str | None:
+        return self.available_periods[-1] if self.available_periods else None
 
 
 def file_sha256(data: bytes) -> str:
@@ -121,6 +135,7 @@ def parse_rows(rows: list[list[str]], filename: str, digest: str) -> ParsedCSV:
     parsed.periods = sorted(all_periods, key=period_sort_key)
     parsed.cumulative = frames.get("cumulative", pd.DataFrame())
     parsed.quarterly = frames.get("quarterly", pd.DataFrame())
+    parsed.available_periods = available_periods(parsed)
     parsed.valid_value_count = valid
     parsed.missing_value_count = missing
     return parsed
@@ -180,16 +195,32 @@ def scope_label(scope: str) -> str:
 
 
 def normalize_metric(label: str) -> str | None:
-    normalized = label.strip().lower().replace(" ", "")
+    normalized = normalize_text(label)
     if not normalized:
         return None
     # Prefer more specific margin matches before profit matches.
     ordered = ["gross_margin", "pretax_margin", "cash_and_cash_equivalents", "paid_in_capital", "retained_earnings", "operating_expenses", "pretax_income", "gross_profit", "revenue"]
     for code in ordered:
         for alias in METRIC_ALIASES[code]:
-            if alias.lower().replace(" ", "") in normalized:
+            if normalize_text(alias) in normalized:
                 return code
     return None
+
+
+def normalize_text(value: Any) -> str:
+    text = unicodedata.normalize("NFKC", str(value or ""))
+    replacements = {
+        "税": "稅",
+        "臺": "台",
+        "　": "",
+        " ": "",
+        "\t": "",
+        "\r": "",
+        "\n": "",
+    }
+    for old, new in replacements.items():
+        text = text.replace(old, new)
+    return text.lower().strip()
 
 
 def parse_value(raw: Any) -> float | None:
@@ -218,6 +249,15 @@ def validate_parsed(parsed: ParsedCSV) -> None:
         parsed.warnings.append("找不到有效季度欄位，季度格式需為 YYYYQ1 到 YYYYQ4。")
     if parsed.valid_value_count == 0:
         parsed.warnings.append("沒有找到任何有效財務數值。")
+
+
+def available_periods(parsed: ParsedCSV) -> list[str]:
+    frames = [frame for frame in [parsed.quarterly, parsed.cumulative] if not frame.empty]
+    if not frames:
+        return []
+    df = pd.concat(frames, ignore_index=True)
+    valid = df[df["value"].notna()]
+    return sorted(valid["period"].dropna().unique().tolist(), key=period_sort_key)
 
 
 def preview_frame(parsed: ParsedCSV, scope: str, latest_n: int = 4) -> pd.DataFrame:

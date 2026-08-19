@@ -10,3 +10,5 @@ data/uploads/
 __pycache__/
 .pytest_cache/
 *.pyc
+*.log
+manual_test/

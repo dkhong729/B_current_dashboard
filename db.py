@@ -499,8 +499,9 @@ def import_financial_csv(company_id: int, parsed: Any) -> dict[str, int]:
     for frame in [parsed.quarterly, parsed.cumulative]:
         if not frame.empty:
             all_rows.extend(frame.to_dict("records"))
-    period_start = parsed.periods[0] if parsed.periods else None
-    period_end = parsed.periods[-1] if parsed.periods else None
+    available = getattr(parsed, "available_periods", []) or []
+    period_start = available[0] if available else (parsed.periods[0] if parsed.periods else None)
+    period_end = available[-1] if available else (parsed.periods[-1] if parsed.periods else None)
     with connect() as conn:
         upload_id = create_upload(conn, company_id, parsed.filename, parsed.file_hash, len(all_rows), period_start, period_end, status="imported")
         inserted, updated, skipped = upsert_financial_metrics(conn, company_id, upload_id, all_rows)
