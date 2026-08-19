@@ -3,6 +3,7 @@ from __future__ import annotations
 import math
 import logging
 import hashlib
+import html
 from datetime import datetime
 from typing import Any
 
@@ -36,6 +37,20 @@ PALETTE = {
     "red": "#B8525F",
 }
 
+DETAIL_METRICS = [
+    "revenue",
+    "gross_profit",
+    "gross_margin",
+    "operating_expenses",
+    "pretax_income",
+    "pretax_margin",
+    "cash_and_cash_equivalents",
+    "paid_in_capital",
+    "retained_earnings",
+]
+PRIMARY_METRICS = ["revenue", "gross_margin", "pretax_income", "cash_and_cash_equivalents"]
+RATIO_METRICS = {"gross_margin", "pretax_margin"}
+
 
 def css() -> None:
     st.markdown(
@@ -65,6 +80,11 @@ def css() -> None:
         .number-block {{ border-top:1px solid {PALETTE['line']}; padding-top:.95rem; min-height:5.9rem; }}
         .number-block .value {{ color:{PALETTE['ink']}; font-size:2.35rem; line-height:1; font-weight:780; }}
         .number-block .label {{ color:{PALETTE['muted']}; margin-top:.4rem; }}
+        .metric-grid {{ display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:1.4rem; align-items:end; margin:1.3rem 0 1.7rem; }}
+        .metric-block {{ border-top:1px solid {PALETTE['line']}; padding-top:.95rem; min-height:6.8rem; }}
+        .metric-block .value {{ color:{PALETTE['ink']}; font-size:2rem; line-height:1.08; font-weight:780; overflow-wrap:anywhere; }}
+        .metric-block .label {{ color:{PALETTE['muted']}; margin-top:.42rem; }}
+        .metric-block .delta {{ color:{PALETTE['green']}; font-size:.86rem; margin-top:.35rem; line-height:1.45; }}
         .empty-state {{ border-top:2px solid {PALETTE['aqua']}; border-bottom:1px solid {PALETTE['line']}; padding:2.2rem 0; margin-top:1.2rem; background:linear-gradient(90deg,{PALETTE['aqua_pale']},#FFFFFF); }}
         .empty-state h2 {{ margin-top:0; font-size:1.75rem; }}
         .stepper {{ display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:1rem; margin:1.1rem 0 1.8rem; }}
@@ -101,7 +121,7 @@ def css() -> None:
         a {{ color:{PALETTE['aqua_hover']} !important; }}
         section[data-testid="stSidebar"] div[role="radiogroup"] label {{ border-radius:999px; padding:.4rem .6rem; margin:.08rem 0; }}
         section[data-testid="stSidebar"] div[role="radiogroup"] label:has(input:checked) {{ background:{PALETTE['aqua_soft']}; border-left:3px solid {PALETTE['aqua']}; color:{PALETTE['ink']}; font-weight:720; }}
-        @media (max-width:900px) {{ .login-inner {{ grid-template-columns:1fr; gap:2rem; }} .numbers, .stepper {{ grid-template-columns:1fr 1fr; }} h1 {{ font-size:2rem; }} .login-line {{ font-size:2.45rem; }} }}
+        @media (max-width:900px) {{ .login-inner {{ grid-template-columns:1fr; gap:2rem; }} .numbers, .metric-grid, .stepper {{ grid-template-columns:1fr 1fr; }} h1 {{ font-size:2rem; }} .login-line {{ font-size:2.45rem; }} }}
         </style>
         """,
         unsafe_allow_html=True,
@@ -234,7 +254,7 @@ def sidebar() -> None:
         st.write("")
         current = st.session_state.current_page if st.session_state.current_page in visible else "portfolio"
         selected = st.radio(tr("portfolio"), visible, index=visible.index(current), format_func=lambda key: labels[key], label_visibility="collapsed")
-        if selected != st.session_state.current_page:
+        if selected != current:
             st.session_state.current_page = selected
             st.rerun()
         st.write("")
@@ -261,12 +281,14 @@ def global_header() -> None:
     periods = list(reversed(db.PERIODS))
     left, right = st.columns([5, 1.35])
     with left:
-        st.markdown(f"<div class='eyebrow'>{st.session_state.selected_quarter}</div><h1>{titles.get(st.session_state.current_page, tr('portfolio_overview'))}</h1>", unsafe_allow_html=True)
+        eyebrow = tr("company") if st.session_state.current_page == "company_detail" else st.session_state.selected_quarter
+        st.markdown(f"<div class='eyebrow'>{eyebrow}</div><h1>{titles.get(st.session_state.current_page, tr('portfolio_overview'))}</h1>", unsafe_allow_html=True)
     with right:
-        selected = st.selectbox(tr("quarter"), periods, index=periods.index(st.session_state.selected_quarter) if st.session_state.selected_quarter in periods else 0)
-        if selected != st.session_state.selected_quarter:
-            st.session_state.selected_quarter = selected
-            st.rerun()
+        if st.session_state.current_page != "company_detail":
+            selected = st.selectbox(tr("quarter"), periods, index=periods.index(st.session_state.selected_quarter) if st.session_state.selected_quarter in periods else 0)
+            if selected != st.session_state.selected_quarter:
+                st.session_state.selected_quarter = selected
+                st.rerun()
     st.markdown("<div class='rule'></div>", unsafe_allow_html=True)
 
 
@@ -657,44 +679,64 @@ def company_detail_page() -> None:
     company = db.get_company(int(company_id))
     if st.button(tr("back_to_portfolio")):
         navigate_to("portfolio")
-    latest_period = db.get_latest_reporting_period(int(company_id))
     latest_upload = db.get_latest_upload(int(company_id))
-    st.markdown(f"<div class='eyebrow'>{tr('company')}</div><h1>{company_name(company)}</h1>", unsafe_allow_html=True)
-    st.markdown(
-        f"<p class='subtle'>{tr('industry')}: {company.get('industry') or '-'} | {tr('impact_theme')}: {company.get('impact_theme') or '-'} | {tr('latest_reporting_period')}: {latest_period or '-'} | {tr('last_updated')}: {date_fmt(latest_upload['uploaded_at'] if latest_upload else None)} | {tr('data_status')}: {tr('current') if latest_period else tr('no_data')}</p>",
-        unsafe_allow_html=True,
-    )
-    scope = st.radio(tr("quarter"), ["quarterly", "cumulative"], horizontal=True, format_func=lambda key: tr(key), label_visibility="collapsed")
+    title_col, control_col = st.columns([3.2, 1.35])
+    with title_col:
+        st.markdown(f"<div class='eyebrow'>{tr('company')}</div><h1>{company_name(company)}</h1>", unsafe_allow_html=True)
+    with control_col:
+        scope = st.radio(tr("quarter"), ["quarterly", "cumulative"], horizontal=True, index=0, format_func=lambda key: tr(key), label_visibility="collapsed", key=f"company-scope-{company_id}")
+    periods = db.get_company_available_periods(int(company_id), scope)
+    latest_period = periods[-1] if periods else None
+    if periods:
+        period_key = f"company-period-{company_id}-{scope}"
+        selected_period = st.session_state.get(period_key)
+        if selected_period not in periods:
+            selected_period = latest_period
+        period = st.selectbox(tr("period_selector"), periods, index=periods.index(selected_period), key=period_key)
+    else:
+        period = None
+    meta = [
+        f"{tr('industry')}: {company.get('industry') or '-'}",
+        f"{tr('impact_theme')}: {company.get('impact_theme') or '-'}",
+        f"{tr('latest_reporting_period')}: {latest_period or '-'}",
+        f"{tr('last_updated')}: {date_fmt(latest_upload['uploaded_at'] if latest_upload else None)}",
+        f"{tr('data_status')}: {tr('current') if latest_period else tr('no_data')}",
+    ]
+    st.markdown(f"<p class='subtle'>{' | '.join(meta)}</p>", unsafe_allow_html=True)
     hist = db.get_company_metrics_wide(int(company_id), scope)
-    if hist.empty:
-        empty_state(tr("no_financial_data_title"), tr("no_financial_data_body"), tr("upload_first_for_company"), "upload")
-        st.session_state.upload_company_id = int(company_id)
+    if hist.empty or not periods or period is None:
+        st.markdown(f"<div class='empty-state'><h2>{tr('no_financial_data_title')}</h2><p class='subtle'>{tr('no_financial_data_body')}</p></div>", unsafe_allow_html=True)
+        st.markdown("<div class='primary-action'>", unsafe_allow_html=True)
+        if st.button(tr("upload_first_for_company")):
+            navigate_to("upload", int(company_id))
+        st.markdown("</div>", unsafe_allow_html=True)
         return
-    available = hist.dropna(how="all", subset=db.METRIC_CODES)
-    latest = available.tail(1).iloc[0]
+    available = hist.dropna(how="all", subset=db.METRIC_CODES).sort_values("period", key=lambda s: s.map(db.period_sort_key)).reset_index(drop=True)
+    current = available[available["period"] == period].iloc[0]
     st.markdown(f"## {tr('main_financial_metrics')}")
-    metric_items = [(format_metric_value(code, latest.get(code)), metric_label(code, lang())) for code in db.METRIC_CODES]
-    number_row(metric_items[:4])
-    number_row(metric_items[4:8])
-    number_row(metric_items[8:])
-
-    st.markdown(f"## {tr('performance_summary')}")
-    render_performance_summary(available)
+    metric_summary_row(summary_items(available, period, scope, PRIMARY_METRICS))
+    metric_summary_row(summary_items(available, period, scope, [code for code in DETAIL_METRICS if code not in PRIMARY_METRICS]))
 
     st.markdown(f"## {tr('company_financial_trends')}")
     c1, c2 = st.columns(2)
     with c1:
-        render_line_chart(hist, ["revenue", "gross_profit"], tr("revenue_and_gross_profit"), is_ratio=False)
+        render_line_chart(available, ["revenue"], tr("revenue_trend"), is_ratio=False)
     with c2:
-        render_line_chart(hist, ["gross_margin", "pretax_margin"], tr("margin_trend"), is_ratio=True)
+        render_line_chart(available, ["gross_margin"], tr("gross_margin_trend"), is_ratio=True)
     c3, c4 = st.columns(2)
     with c3:
-        render_line_chart(hist, ["pretax_income"], tr("pretax_income_trend"), is_ratio=False)
+        render_line_chart(available, ["pretax_income"], tr("pretax_income_trend"), is_ratio=False)
     with c4:
-        render_line_chart(hist, ["cash_and_cash_equivalents"], tr("cash_trend"), is_ratio=False)
+        render_line_chart(available, ["cash_and_cash_equivalents"], tr("cash_level"), is_ratio=False)
+
+    st.markdown(f"## {tr('performance_summary')}")
+    render_performance_summary(available, period, scope)
+
+    st.markdown(f"## {tr('financial_data')}")
+    st.dataframe(financial_detail_table(available, period, scope), hide_index=True, width="stretch")
 
     st.markdown(f"## {tr('data_update_history')}")
-    uploads = db.get_upload_history(int(company_id))
+    uploads = db.get_company_upload_history(int(company_id))
     if uploads.empty:
         st.info(tr("empty_table_hint"))
     else:
@@ -702,8 +744,8 @@ def company_detail_page() -> None:
         display["uploaded_at"] = display["uploaded_at"].apply(date_fmt)
         display["status"] = display["status"].apply(lambda value: tr(str(value)) if str(value) in {"imported"} else str(value))
         display["period_range"] = display["period_start"].fillna("-") + " – " + display["period_end"].fillna("-")
-        display = display[["filename", "uploaded_at", "period_range", "period_end", "row_count", "status"]]
-        display = display.rename(columns={"filename": tr("filename"), "uploaded_at": tr("uploaded_at"), "period_range": tr("imported_period_range"), "period_end": tr("latest_period"), "row_count": tr("row_count"), "status": tr("status")})
+        display = display[["filename", "uploaded_at", "period_range", "status"]]
+        display = display.rename(columns={"filename": tr("filename"), "uploaded_at": tr("uploaded_at"), "period_range": tr("available_period_range"), "status": tr("status")})
         st.dataframe(display, hide_index=True, width="stretch")
 
 
@@ -713,8 +755,109 @@ def format_metric_value(code: str, value: object) -> str:
     return money(value)
 
 
-def render_performance_summary(hist: pd.DataFrame) -> None:
-    insights = company_insights(hist)
+def display_metric_value(code: str, value: object) -> str:
+    text = format_metric_value(code, value)
+    return "—" if text == "-" else text
+
+
+def selected_period_row(hist: pd.DataFrame, period: str) -> pd.Series | None:
+    row = hist[hist["period"] == period]
+    return None if row.empty else row.iloc[0]
+
+
+def previous_available_row(hist: pd.DataFrame, period: str) -> pd.Series | None:
+    ordered = hist.sort_values("period", key=lambda s: s.map(db.period_sort_key)).reset_index(drop=True)
+    matches = ordered.index[ordered["period"] == period].tolist()
+    if not matches or matches[0] == 0:
+        return None
+    return ordered.iloc[matches[0] - 1]
+
+
+def same_quarter_last_year_row(hist: pd.DataFrame, period: str) -> pd.Series | None:
+    compact = str(period).replace(" ", "")
+    if "Q" not in compact:
+        return None
+    year, quarter = compact.split("Q", 1)
+    if not year.isdigit() or not quarter[:1].isdigit():
+        return None
+    candidates = [f"{int(year) - 1} Q{quarter[:1]}", f"{int(year) - 1}Q{quarter[:1]}"]
+    for prior_period in candidates:
+        row = selected_period_row(hist, prior_period)
+        if row is not None:
+            return row
+    return None
+
+
+def change_value(code: str, current_value: object, previous_value: object) -> str:
+    if current_value is None or previous_value is None or pd.isna(current_value) or pd.isna(previous_value):
+        return "—"
+    if code in RATIO_METRICS:
+        diff = float(current_value) - float(previous_value)
+        prefix = "+" if diff > 0 else ""
+        return f"{prefix}{diff * 100:.1f}pp"
+    growth = db.calc_growth(current_value, previous_value)
+    return "—" if pd.isna(growth) else pct_fmt(growth, signed=True)
+
+
+def comparison_text(code: str, current: pd.Series, previous: pd.Series | None, yoy: pd.Series | None, scope: str) -> str:
+    if scope != "quarterly":
+        return f"{tr('qoq')} — · {tr('yoy')} —"
+    qoq = change_value(code, current.get(code), previous.get(code) if previous is not None else None)
+    yoy_value = change_value(code, current.get(code), yoy.get(code) if yoy is not None else None)
+    return f"{tr('qoq')} {qoq} · {tr('yoy')} {yoy_value}"
+
+
+def summary_items(hist: pd.DataFrame, period: str, scope: str, metrics: list[str]) -> list[tuple[str, str, str]]:
+    current = selected_period_row(hist, period)
+    if current is None:
+        return []
+    previous = previous_available_row(hist, period)
+    yoy = same_quarter_last_year_row(hist, period)
+    return [
+        (
+            display_metric_value(code, current.get(code)),
+            metric_label(code, lang()),
+            comparison_text(code, current, previous, yoy, scope),
+        )
+        for code in metrics
+    ]
+
+
+def metric_summary_row(items: list[tuple[str, str, str]]) -> None:
+    html_parts = ["<div class='metric-grid'>"]
+    for value, label, delta in items:
+        html_parts.append(
+            "<div class='metric-block'>"
+            f"<div class='value'>{html.escape(value)}</div>"
+            f"<div class='label'>{html.escape(label)}</div>"
+            f"<div class='delta'>{html.escape(delta)}</div>"
+            "</div>"
+        )
+    html_parts.append("</div>")
+    st.markdown("".join(html_parts), unsafe_allow_html=True)
+
+
+def financial_detail_table(hist: pd.DataFrame, period: str, scope: str) -> pd.DataFrame:
+    current = selected_period_row(hist, period)
+    previous = previous_available_row(hist, period) if scope == "quarterly" else None
+    yoy = same_quarter_last_year_row(hist, period) if scope == "quarterly" else None
+    rows: list[dict[str, str]] = []
+    for code in DETAIL_METRICS:
+        rows.append(
+            {
+                tr("metric"): metric_label(code, lang()),
+                tr("current_period"): display_metric_value(code, current.get(code) if current is not None else None),
+                tr("previous_quarter"): display_metric_value(code, previous.get(code) if previous is not None else None) if scope == "quarterly" else "—",
+                tr("same_period_last_year"): display_metric_value(code, yoy.get(code) if yoy is not None else None) if scope == "quarterly" else "—",
+                tr("qoq"): change_value(code, current.get(code) if current is not None else None, previous.get(code) if previous is not None else None) if scope == "quarterly" else "—",
+                tr("yoy"): change_value(code, current.get(code) if current is not None else None, yoy.get(code) if yoy is not None else None) if scope == "quarterly" else "—",
+            }
+        )
+    return pd.DataFrame(rows)
+
+
+def render_performance_summary(hist: pd.DataFrame, period: str, scope: str) -> None:
+    insights = company_insights(hist, period, scope)
     if not insights:
         st.info(tr("no_supported_insights"))
         return
@@ -722,31 +865,38 @@ def render_performance_summary(hist: pd.DataFrame) -> None:
     st.markdown(html, unsafe_allow_html=True)
 
 
-def company_insights(hist: pd.DataFrame) -> list[str]:
-    if hist.empty:
+def company_insights(hist: pd.DataFrame, period: str, scope: str) -> list[str]:
+    if hist.empty or scope != "quarterly":
         return []
-    ordered = hist.sort_values("period", key=lambda s: s.map(db.period_sort_key)).reset_index(drop=True)
-    latest = ordered.iloc[-1]
-    pos = len(ordered) - 1
+    current = selected_period_row(hist, period)
+    if current is None:
+        return []
+    previous = previous_available_row(hist, period)
+    yoy = same_quarter_last_year_row(hist, period)
     insights: list[str] = []
-    if pos >= 1:
-        prev = ordered.iloc[pos - 1]
-        qoq = db.calc_growth(latest.get("revenue"), prev.get("revenue"))
+    if previous is not None:
+        qoq = db.calc_growth(current.get("revenue"), previous.get("revenue"))
         if not pd.isna(qoq):
             insights.append(tr("revenue_qoq_sentence", direction=tr("increased" if qoq >= 0 else "declined"), value=pct_fmt(abs(qoq))))
-        gm_prev = prev.get("gross_margin")
-        gm_cur = latest.get("gross_margin")
+        gm_prev = previous.get("gross_margin")
+        gm_cur = current.get("gross_margin")
         if pd.notna(gm_prev) and pd.notna(gm_cur):
             insights.append(tr("gross_margin_change_sentence", previous=pct_fmt(gm_prev), current=pct_fmt(gm_cur), direction=tr("improved" if gm_cur >= gm_prev else "decreased")))
-        cash_change = db.calc_growth(latest.get("cash_and_cash_equivalents"), prev.get("cash_and_cash_equivalents"))
+        pretax_prev = previous.get("pretax_income")
+        pretax_cur = current.get("pretax_income")
+        if pd.notna(pretax_prev) and pd.notna(pretax_cur):
+            if float(pretax_prev) < 0 <= float(pretax_cur):
+                insights.append(f"{metric_label('pretax_income', lang())}{tr('negative_to_positive')}。")
+            elif float(pretax_prev) >= 0 > float(pretax_cur):
+                insights.append(f"{metric_label('pretax_income', lang())}{tr('positive_to_negative')}。")
+        cash_change = db.calc_growth(current.get("cash_and_cash_equivalents"), previous.get("cash_and_cash_equivalents"))
         if not pd.isna(cash_change):
             insights.append(tr("cash_change_sentence", direction=tr("increased" if cash_change >= 0 else "declined"), value=pct_fmt(abs(cash_change))))
-    if pos >= 4:
-        prior = ordered.iloc[pos - 4]
-        yoy = db.calc_growth(latest.get("revenue"), prior.get("revenue"))
-        if not pd.isna(yoy):
-            insights.append(tr("revenue_yoy_sentence", direction=tr("increased" if yoy >= 0 else "declined"), value=pct_fmt(abs(yoy))))
-    pretax = latest.get("pretax_income")
+    if yoy is not None:
+        yoy_growth = db.calc_growth(current.get("revenue"), yoy.get("revenue"))
+        if not pd.isna(yoy_growth):
+            insights.append(tr("revenue_yoy_sentence", direction=tr("increased" if yoy_growth >= 0 else "declined"), value=pct_fmt(abs(yoy_growth))))
+    pretax = current.get("pretax_income")
     if pd.notna(pretax):
         insights.append(tr("pretax_positive_sentence") if float(pretax) >= 0 else tr("pretax_negative_sentence"))
     return insights

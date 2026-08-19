@@ -126,6 +126,10 @@ def test_create_company_import_upsert_and_dashboard_reads_db(tmp_path, monkeypat
     company = db.get_company_metrics_wide(company_id, "quarterly")
     assert company[company["period"] == "2026Q1"]["revenue"].iloc[0] == 46000.0
     assert db.get_latest_reporting_period(company_id) == "2026Q1"
+    assert db.get_company_available_periods(company_id, "quarterly")[-1] == "2026Q1"
+    assert db.get_company_metrics_for_period(company_id, "2026Q1", "quarterly")["revenue"] == 46000.0
+    revenue_history = db.get_company_metric_history(company_id, "revenue", "quarterly")
+    assert revenue_history["period"].iloc[-1] == "2026Q1"
 
     second_company = db.create_company({"name": "第二家公司"})
     db.import_financial_csv(second_company, parsed)
@@ -144,6 +148,14 @@ def test_create_company_import_upsert_and_dashboard_reads_db(tmp_path, monkeypat
         (company_id,),
     )["c"].iloc[0]
     assert rows == 1
+
+
+def test_new_company_without_financial_data_has_no_available_periods(tmp_path, monkeypatch):
+    prepare_empty_db(tmp_path, monkeypatch)
+    company_id = db.create_company({"name": "尚未匯入公司", "industry": "教育科技"})
+    assert db.get_company_available_periods(company_id, "quarterly") == []
+    assert db.get_company_metrics_for_period(company_id, "2026Q1", "quarterly") == {}
+    assert db.get_company_metric_history(company_id, "revenue", "quarterly").empty
 
 
 def test_language_switch_strings():

@@ -542,6 +542,33 @@ def get_company_metrics_wide(company_id: int, scope: str = "quarterly") -> pd.Da
     return wide.sort_values("period", key=lambda s: s.map(period_sort_key))
 
 
+def get_company_available_periods(company_id: int, scope: str = "quarterly") -> list[str]:
+    wide = get_company_metrics_wide(company_id, scope)
+    if wide.empty:
+        return []
+    available = wide.dropna(how="all", subset=METRIC_CODES)
+    return sorted(available["period"].dropna().unique().tolist(), key=period_sort_key)
+
+
+def get_company_metrics_for_period(company_id: int, period: str, scope: str = "quarterly") -> dict[str, Any]:
+    wide = get_company_metrics_wide(company_id, scope)
+    if wide.empty:
+        return {}
+    row = wide[wide["period"] == period]
+    return {} if row.empty else row.iloc[0].to_dict()
+
+
+def get_company_metric_history(company_id: int, metric_code: str, scope: str = "quarterly") -> pd.DataFrame:
+    wide = get_company_metrics_wide(company_id, scope)
+    if wide.empty or metric_code not in wide.columns:
+        return pd.DataFrame(columns=["period", metric_code])
+    return wide[["period", metric_code]].dropna(subset=[metric_code]).sort_values("period", key=lambda s: s.map(period_sort_key))
+
+
+def get_company_upload_history(company_id: int) -> pd.DataFrame:
+    return get_upload_history(company_id)
+
+
 def get_portfolio_metrics(period: str, scope: str = "quarterly") -> pd.DataFrame:
     df = query_df(
         """
