@@ -1,0 +1,120 @@
+from __future__ import annotations
+
+import auth
+import db
+import pandas as pd
+from csv_ingest import parse_upload_bytes, parse_value
+from i18n import t
+
+
+def sample_csv(revenue_2026q1: str = "46,000") -> bytes:
+    return f"""合併財報-累計
+項目 \\ 季度,2024Q1,2024Q2,2024Q3,2024Q4,2025Q1,2025Q2,2025Q3,2025Q4,2026Q1,2026Q2
+營收,"41,288","82,000","124,000","170,000","43,000","88,000","134,000","180,000","46,000",
+毛利,"15,896","31,000","47,000","65,000","17,000","35,000","53,000","72,000","18,000",
+毛利率,38.50%,37.80%,37.90%,38.20%,39.50%,39.80%,39.60%,40.00%,39.13%,
+營業費用,"12,000","24,000","36,000","48,000","13,000","26,000","39,000","52,000","14,000",
+稅前淨利,"3,896","7,000","11,000","17,000","4,000","9,000","14,000","20,000","4,000",
+稅前淨利率,9.44%,8.54%,8.87%,10.00%,9.30%,10.23%,10.45%,11.11%,8.70%,
+現金及約當現金,"80,000","82,000","83,000","84,000","90,000","92,000","95,000","96,000","98,000",
+實收資本,"100,000","100,000","100,000","100,000","100,000","100,000","100,000","100,000","100,000",
+保留盈餘,"-74,806","-70,000","-66,000","-60,000","-56,000","-50,000","-44,000","-38,000","-34,000",
+
+合併財報-單季
+項目 \\ 季度,2024Q1,2024Q2,2024Q3,2024Q4,2025Q1,2025Q2,2025Q3,2025Q4,2026Q1,2026Q2
+營收,"41,288","40,712","42,000","46,000","43,000","45,000","46,000","46,000","{revenue_2026q1}",
+毛利,"15,896","15,104","16,000","18,000","17,000","18,000","18,000","19,000","18,000",
+毛利率,38.50%,37.10%,38.10%,39.13%,39.50%,40.00%,39.13%,41.30%,39.13%,
+營業費用,"12,000","12,000","12,000","12,000","13,000","13,000","13,000","13,000","14,000",
+稅前淨利,"3,896","3,104","4,000","6,000","4,000","5,000","5,000","6,000","4,000",
+稅前淨利率,9.44%,7.62%,9.52%,13.04%,9.30%,11.11%,10.87%,13.04%,8.70%,
+現金及約當現金,"80,000","82,000","83,000","84,000","90,000","92,000","95,000","96,000","98,000",
+實收資本,"100,000","100,000","100,000","100,000","100,000","100,000","100,000","100,000","100,000",
+保留盈餘,"-74,806","-70,000","-66,000","-60,000","-56,000","-50,000","-44,000","-38,000","-34,000",
+""".encode("utf-8-sig")
+
+
+def prepare_empty_db(tmp_path, monkeypatch):
+    path = tmp_path / "bcurrent.db"
+    monkeypatch.setattr(db, "DB_PATH", path)
+    monkeypatch.setattr(db, "APP_DATA_DIR", tmp_path)
+    db.init_app_db(path)
+    return path
+
+
+def test_database_initialization_starts_empty(tmp_path, monkeypatch):
+    path = prepare_empty_db(tmp_path, monkeypatch)
+    with db.connect(path) as conn:
+        assert db.table_count(conn, "companies") == 0
+        assert db.table_count(conn, "uploads") == 0
+        assert db.table_count(conn, "financial_metrics") == 0
+    assert db.get_companies().empty
+    assert db.portfolio_summary("2026Q1")["company_count"] == 0
+
+
+def test_simple_auth_helpers_are_still_available():
+    password_hash = auth.hash_password("password")
+    assert auth.verify_password("password", password_hash)
+    assert auth.can("ADMIN", "delete_company")
+    assert not auth.can("INTERN", "approve_metric")
+
+
+def test_csv_value_parsing():
+    assert parse_value("41,288") == 41288.0
+    assert parse_value("-74,806") == -74806.0
+    assert parse_value("4657.5") == 4657.5
+    assert parse_value("38.50%") == 0.385
+    assert parse_value("") is None
+    assert parse_value("NaN") is None
+
+
+def test_csv_parser_detects_sections_and_nulls():
+    parsed = parse_upload_bytes(sample_csv(), "A.csv")
+    assert parsed.is_valid
+    assert parsed.periods[0] == "2024Q1"
+    assert parsed.periods[-1] == "2026Q2"
+    assert parsed.cumulative["metric_code"].nunique() == 9
+    assert parsed.quarterly["metric_code"].nunique() == 9
+    assert parsed.missing_value_count > 0
+    blank = parsed.quarterly[(parsed.quarterly["period"] == "2026Q2") & (parsed.quarterly["metric_code"] == "revenue")].iloc[0]
+    assert pd.isna(blank["value"])
+    margin = parsed.quarterly[(parsed.quarterly["period"] == "2024Q1") & (parsed.quarterly["metric_code"] == "gross_margin")].iloc[0]
+    assert margin["value"] == 0.385
+
+
+def test_create_company_import_upsert_and_dashboard_reads_db(tmp_path, monkeypatch):
+    prepare_empty_db(tmp_path, monkeypatch)
+    company_id = db.create_company({"name": "測試公司", "industry": "環境科技", "impact_theme": "永續成長"})
+    parsed = parse_upload_bytes(sample_csv(), "A.csv")
+    first = db.import_financial_csv(company_id, parsed)
+    assert first["inserted"] == 162
+    assert db.get_companies().shape[0] == 1
+    assert db.get_upload_history(company_id).shape[0] == 1
+    company = db.get_company_metrics_wide(company_id, "quarterly")
+    assert company[company["period"] == "2026Q1"]["revenue"].iloc[0] == 46000.0
+    assert db.get_latest_reporting_period(company_id) == "2026Q1"
+
+    second_company = db.create_company({"name": "第二家公司"})
+    db.import_financial_csv(second_company, parsed)
+    assert db.portfolio_summary("2026Q1")["company_count"] == 2
+
+    revised = parse_upload_bytes(sample_csv("47,500"), "A_revised.csv")
+    result = db.import_financial_csv(company_id, revised)
+    assert result["updated"] > 0
+    company2 = db.get_company_metrics_wide(company_id, "quarterly")
+    assert company2[company2["period"] == "2026Q1"]["revenue"].iloc[0] == 47500.0
+    rows = db.query_df(
+        """
+        SELECT COUNT(*) AS c FROM financial_metrics
+        WHERE company_id = ? AND period = '2026Q1' AND scope = 'quarterly' AND metric_code = 'revenue' AND deleted_at IS NULL
+        """,
+        (company_id,),
+    )["c"].iloc[0]
+    assert rows == 1
+
+
+def test_language_switch_strings():
+    assert t("portfolio_overview", "en") == "Portfolio Overview"
+    assert t("portfolio_overview", "zh") == "投資組合總覽"
+    assert t("upload_financial_data", "en") == "Upload Financial Data"
+    assert t("upload_financial_data", "zh") == "上傳財務資料"

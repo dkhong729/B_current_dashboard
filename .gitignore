@@ -1,0 +1,12 @@
+.env
+app_data/
+data/*.db
+data/*.db-journal
+data/*.sqlite
+data/*.sqlite3
+data/uploads/
+*.csv
+.streamlit/secrets.toml
+__pycache__/
+.pytest_cache/
+*.pyc

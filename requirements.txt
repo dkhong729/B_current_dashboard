@@ -1,0 +1,5 @@
+streamlit>=1.61
+pandas>=2.2
+plotly>=5.22
+bcrypt>=4.2
+pytest>=8.0
