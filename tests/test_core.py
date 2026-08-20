@@ -2,12 +2,17 @@ from __future__ import annotations
 
 import csv
 import io
+from pathlib import Path
 
 import auth
 import db
 import pandas as pd
+from streamlit.testing.v1 import AppTest
 from csv_ingest import parse_upload_bytes, parse_value
 from i18n import t
+
+
+ROOT = Path(__file__).resolve().parents[1]
 
 
 def sample_csv(revenue_2026q1: str = "46,000", blank_2024: bool = False, include_2026q2: bool = False) -> bytes:
@@ -180,6 +185,27 @@ def test_company_and_financial_data_can_be_edited_and_deleted(tmp_path, monkeypa
 
     db.delete_company(company_id)
     assert db.get_companies().empty
+
+
+def test_upload_page_can_reset_after_import_success(tmp_path, monkeypatch):
+    prepare_empty_db(tmp_path, monkeypatch)
+    company_id = db.create_company({"name": "測試公司"})
+    at = AppTest.from_file(ROOT / "app.py")
+    at.session_state["user"] = {"id": 1, "username": "demo", "display_name": "demo", "role": "internal"}
+    at.session_state["current_page"] = "upload"
+    at.session_state["upload_company_id"] = company_id
+    at.session_state["last_import_result"] = {"company_id": company_id, "company_name": "測試公司", "inserted": 1, "updated": 0, "skipped": 0, "period_start": "2026Q1", "period_end": "2026Q1", "updated_at": db.now()}
+    at.run(timeout=10)
+    assert len(at.exception) == 0
+    assert any(button.label == "上傳下一份資料" for button in at.button)
+    for button in at.button:
+        if button.label == "上傳下一份資料":
+            button.click().run(timeout=10)
+            break
+    assert len(at.exception) == 0
+    assert "last_import_result" not in at.session_state
+    assert not any(button.label == "上傳下一份資料" for button in at.button)
+    assert len(at.file_uploader) == 1
 
 
 def test_language_switch_strings():

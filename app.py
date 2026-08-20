@@ -174,6 +174,14 @@ def navigate_to(page: str, company_id: int | None = None) -> None:
     st.rerun()
 
 
+def reset_upload_flow(keep_company: bool = True) -> None:
+    company_id = st.session_state.get("upload_company_id") if keep_company else None
+    for key in ["last_import_result", "parsed_csv", "uploaded_csv_key", "uploaded_csv_name", "uploaded_csv_bytes"]:
+        st.session_state.pop(key, None)
+    if keep_company and company_id is not None:
+        st.session_state.upload_company_id = company_id
+
+
 def company_name(row: pd.Series | dict[str, Any]) -> str:
     key = "display_name_zh" if lang() == "zh" else "display_name_en"
     fallback = "display_name_en" if key == "display_name_zh" else "display_name_zh"
@@ -265,6 +273,8 @@ def sidebar() -> None:
         current = st.session_state.current_page if st.session_state.current_page in visible else "portfolio"
         selected = st.radio(tr("portfolio"), visible, index=visible.index(current), format_func=lambda key: labels[key], label_visibility="collapsed")
         if selected != current:
+            if selected == "upload":
+                reset_upload_flow()
             st.session_state.current_page = selected
             st.rerun()
         st.write("")
@@ -701,13 +711,16 @@ def render_import_success() -> None:
         st.markdown("<div class='primary-action'>", unsafe_allow_html=True)
         if st.button(tr("view_imported_company"), width="stretch"):
             company_id = int(result.get("company_id"))
-            st.session_state.last_import_result = None
+            reset_upload_flow()
             navigate_to("company_detail", company_id)
         st.markdown("</div>", unsafe_allow_html=True)
     with c2:
         if st.button(tr("return_to_overview"), width="stretch"):
-            st.session_state.last_import_result = None
+            reset_upload_flow()
             navigate_to("overview")
+    if st.button(tr("upload_next_file"), width="stretch"):
+        reset_upload_flow()
+        st.rerun()
 
 
 def humanize_preview(frame: pd.DataFrame) -> pd.DataFrame:
