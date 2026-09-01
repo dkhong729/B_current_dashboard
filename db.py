@@ -182,6 +182,146 @@ def init_db(db_path: Path | str | None = None) -> None:
                 after_value TEXT,
                 timestamp TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS market_source_runs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                source_code TEXT NOT NULL,
+                dataset_code TEXT NOT NULL,
+                started_at TEXT NOT NULL,
+                finished_at TEXT,
+                status TEXT NOT NULL,
+                record_count INTEGER NOT NULL DEFAULT 0,
+                source_date TEXT,
+                error_message TEXT
+            );
+            CREATE TABLE IF NOT EXISTS public_companies (
+                company_code TEXT PRIMARY KEY,
+                company_name TEXT,
+                company_short_name TEXT,
+                industry TEXT,
+                business_description TEXT,
+                capital_thousand REAL,
+                chairman TEXT,
+                general_manager TEXT,
+                source_date TEXT,
+                source_code TEXT NOT NULL,
+                dataset_code TEXT NOT NULL,
+                source_url TEXT NOT NULL,
+                first_seen_at TEXT NOT NULL,
+                last_seen_at TEXT NOT NULL,
+                raw_json TEXT
+            );
+            CREATE TABLE IF NOT EXISTS public_company_revenue (
+                company_code TEXT PRIMARY KEY,
+                company_name TEXT,
+                industry TEXT,
+                revenue_month TEXT,
+                monthly_revenue REAL,
+                previous_month_revenue REAL,
+                previous_year_month_revenue REAL,
+                monthly_yoy REAL,
+                ytd_revenue REAL,
+                previous_year_ytd_revenue REAL,
+                ytd_yoy REAL,
+                note TEXT,
+                source_date TEXT,
+                source_code TEXT NOT NULL,
+                dataset_code TEXT NOT NULL,
+                source_url TEXT NOT NULL,
+                first_seen_at TEXT NOT NULL,
+                last_seen_at TEXT NOT NULL,
+                raw_json TEXT
+            );
+            CREATE TABLE IF NOT EXISTS ipo_applications (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                market TEXT NOT NULL,
+                company_code TEXT NOT NULL,
+                company_name TEXT,
+                application_date TEXT,
+                chairman TEXT,
+                capital_thousand REAL,
+                normalized_stage TEXT,
+                review_committee_date TEXT,
+                board_approval_date TEXT,
+                regulator_record_date TEXT,
+                listing_date TEXT,
+                lead_underwriter TEXT,
+                underwriting_price REAL,
+                note TEXT,
+                source_code TEXT NOT NULL,
+                dataset_code TEXT NOT NULL,
+                source_url TEXT NOT NULL,
+                first_seen_at TEXT NOT NULL,
+                last_seen_at TEXT NOT NULL,
+                raw_json TEXT,
+                UNIQUE(market, company_code, application_date)
+            );
+            CREATE TABLE IF NOT EXISTS emerging_registrations (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                company_code TEXT NOT NULL,
+                company_name TEXT,
+                registration_date TEXT,
+                chairman TEXT,
+                capital_thousand REAL,
+                reference_price REAL,
+                main_business TEXT,
+                lead_recommending_broker TEXT,
+                co_recommending_brokers TEXT,
+                source_code TEXT NOT NULL,
+                dataset_code TEXT NOT NULL,
+                source_url TEXT NOT NULL,
+                first_seen_at TEXT NOT NULL,
+                last_seen_at TEXT NOT NULL,
+                raw_json TEXT,
+                UNIQUE(company_code, registration_date)
+            );
+            CREATE TABLE IF NOT EXISTS auction_events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                security_code TEXT NOT NULL,
+                company_name TEXT,
+                market TEXT,
+                security_type TEXT,
+                auction_method TEXT,
+                auction_start_date TEXT,
+                auction_end_date TEXT,
+                opening_date TEXT,
+                auction_shares REAL,
+                minimum_bid_price REAL,
+                minimum_winning_price REAL,
+                maximum_winning_price REAL,
+                weighted_average_bid_price REAL,
+                actual_underwriting_price REAL,
+                lead_underwriter TEXT,
+                listing_or_delivery_date TEXT,
+                status TEXT,
+                cancelled TEXT,
+                source_code TEXT NOT NULL,
+                dataset_code TEXT NOT NULL,
+                source_url TEXT NOT NULL,
+                first_seen_at TEXT NOT NULL,
+                last_seen_at TEXT NOT NULL,
+                raw_json TEXT,
+                UNIQUE(security_code, auction_start_date)
+            );
+            CREATE TABLE IF NOT EXISTS market_changes (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                event_type TEXT NOT NULL,
+                dataset_code TEXT NOT NULL,
+                record_key TEXT NOT NULL,
+                company_code TEXT,
+                company_name TEXT,
+                old_value TEXT,
+                new_value TEXT,
+                detected_at TEXT NOT NULL,
+                source_code TEXT NOT NULL,
+                source_url TEXT NOT NULL,
+                UNIQUE(event_type, dataset_code, record_key, new_value)
+            );
+            CREATE TABLE IF NOT EXISTS market_watchlist (
+                company_code TEXT PRIMARY KEY,
+                watched INTEGER NOT NULL DEFAULT 0,
+                note TEXT,
+                updated_at TEXT NOT NULL
+            );
             """
         )
         ensure_column(conn, "financial_metrics", "period", "TEXT")

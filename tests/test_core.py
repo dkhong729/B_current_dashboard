@@ -6,10 +6,13 @@ from pathlib import Path
 
 import auth
 import db
+import market_data
 import pandas as pd
 from streamlit.testing.v1 import AppTest
 from csv_ingest import parse_upload_bytes, parse_value
 from i18n import t
+from market_sources.twse import determine_auction_status, determine_ipo_stage
+from market_sources.utils import parse_number, parse_percent, roc_to_gregorian
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -213,3 +216,56 @@ def test_language_switch_strings():
     assert t("portfolio_overview", "zh") == "投資組合總覽"
     assert t("upload_financial_data", "en") == "Upload Financial Data"
     assert t("upload_financial_data", "zh") == "上傳財務資料"
+
+
+def test_market_source_normalization_helpers():
+    assert roc_to_gregorian("115/07/27") == "2026-07-27"
+    assert roc_to_gregorian("1150727") == "2026-07-27"
+    assert roc_to_gregorian("20260907") == "2026-09-07"
+    assert parse_number("1,836") == 1836.0
+    assert parse_number("-") is None
+    assert parse_percent("39.025") == 0.39025
+    assert parse_percent("-") is None
+
+
+def test_market_stage_determination():
+    assert determine_ipo_stage({"application_date": "2026-07-27"}) == "已申請"
+    assert determine_ipo_stage({"application_date": "2026-07-27", "review_committee_date": "2026-08-01"}) == "審議會"
+    assert determine_ipo_stage({"application_date": "2026-07-27", "board_approval_date": "2026-08-10"}) == "董事會通過"
+    assert determine_ipo_stage({"application_date": "2026-07-27", "regulator_record_date": "2026-08-15"}) == "備查 / 核准"
+    assert determine_ipo_stage({"application_date": "2026-07-27", "listing_date": "2026-09-01"}) == "已掛牌"
+    assert determine_auction_status({"auction_start_date": "2026-09-03", "auction_end_date": "2026-09-05"}, today=pd.Timestamp("2026-09-01").date()) == "即將開始"
+    assert determine_auction_status({"auction_start_date": "2026-09-01", "auction_end_date": "2026-09-03"}, today=pd.Timestamp("2026-09-02").date()) == "投標中"
+    assert determine_auction_status({"auction_start_date": "2026-09-01", "auction_end_date": "2026-09-03", "opening_date": "2026-09-05"}, today=pd.Timestamp("2026-09-04").date()) == "等待開標"
+    assert determine_auction_status({"auction_start_date": "2026-09-01", "auction_end_date": "2026-09-03", "opening_date": "2026-09-05"}, today=pd.Timestamp("2026-09-06").date()) == "已開標"
+
+
+def test_market_upsert_change_detection_and_watchlist(tmp_path, monkeypatch):
+    prepare_empty_db(tmp_path, monkeypatch)
+    market_data.upsert_public_companies(
+        [
+            {
+                "company_code": "9999",
+                "company_name": "雷達公司",
+                "company_short_name": "雷達",
+                "industry": "科技",
+                "business_description": "測試",
+                "capital_thousand": 1000,
+                "source_date": "2026-09-01",
+                "source_code": "MOPS",
+                "dataset_code": "mops_public_company_basic",
+                "source_url": "https://openapi.twse.com.tw/v1/opendata/t187ap03_P",
+            }
+        ]
+    )
+    assert market_data.public_companies(days=None).shape[0] == 1
+    assert market_data.market_changes(days=365).query("event_type == 'NEW_PUBLIC_COMPANY'").shape[0] == 1
+    market_data.set_watchlist("9999", True, "mentor 關注")
+    watched = market_data.public_companies(days=None, watch_only=True)
+    assert watched.shape[0] == 1
+    assert watched["watch_note"].iloc[0] == "mentor 關注"
+
+    first_count = db.query_df("SELECT COUNT(*) AS c FROM public_companies")["c"].iloc[0]
+    started_at = db.now()
+    market_data.finish_source_run("TPEx", "temporary_failure", started_at, "failed", 0, None, "timeout")
+    assert db.query_df("SELECT COUNT(*) AS c FROM public_companies")["c"].iloc[0] == first_count

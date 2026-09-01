@@ -13,8 +13,10 @@ import plotly.graph_objects as go
 import streamlit as st
 
 import db
+import market_data
 from csv_ingest import ParsedCSV, parse_upload_bytes, preview_frame
 from i18n import metric_label, t
+from market_sources import mops, tpex, twse
 
 
 st.set_page_config(page_title="B Current Portfolio Intelligence", page_icon="B", layout="wide", initial_sidebar_state="expanded")
@@ -34,6 +36,7 @@ PALETTE = {
     "muted": "#648087",
     "line": "#D7EEF1",
     "green": "#2B8C73",
+    "amber": "#B6862D",
     "red": "#B8525F",
 }
 
@@ -106,7 +109,17 @@ def css() -> None:
         .status-row {{ background:{PALETTE['white']}; padding:.72rem .85rem; border-bottom:1px solid {PALETTE['line']}; min-height:3.15rem; }}
         .status-company {{ font-weight:730; color:{PALETTE['navy']}; }}
         .badge {{ display:inline-flex; width:max-content; align-items:center; border-radius:999px; padding:.22rem .55rem; background:{PALETTE['aqua_soft']}; color:{PALETTE['navy']}; font-size:.82rem; font-weight:690; }}
+        .badge.new {{ background:{PALETTE['aqua']}; color:#FFFFFF; }}
+        .badge.warn {{ background:#FFF6DE; color:{PALETTE['amber']}; }}
         .soft-band {{ background:{PALETTE['aqua_pale']}; border-top:1px solid {PALETTE['line']}; border-bottom:1px solid {PALETTE['line']}; padding:1rem 0; margin:1.1rem 0 1.4rem; }}
+        .nav-section {{ color:{PALETTE['muted']}; font-size:.78rem; font-weight:760; letter-spacing:.06em; text-transform:uppercase; margin:.75rem 0 .35rem; }}
+        .radar-hero {{ display:grid; grid-template-columns:minmax(0,1fr) 20rem; gap:2rem; align-items:end; margin-bottom:1.3rem; }}
+        .radar-actions {{ border-left:2px solid {PALETTE['line']}; padding-left:1rem; }}
+        .change-item {{ border-top:1px solid {PALETTE['line']}; padding:1rem 0; display:grid; grid-template-columns:7rem minmax(0,1fr) auto; gap:1rem; align-items:center; }}
+        .change-company {{ font-weight:760; color:{PALETTE['navy']}; }}
+        .pipeline {{ display:grid; grid-template-columns:repeat(7,minmax(0,1fr)); gap:.75rem; margin:1rem 0 1.4rem; }}
+        .pipeline-step {{ border-top:2px solid {PALETTE['aqua']}; padding-top:.7rem; min-height:4.5rem; }}
+        .pipeline-step .count {{ font-size:1.75rem; font-weight:780; color:{PALETTE['ink']}; }}
         .stButton button {{ border-radius:999px; border:1px solid {PALETTE['line']}; color:{PALETTE['ink']}; background:{PALETTE['white']}; min-height:2.4rem; padding:.25rem 1rem; }}
         .stButton button:hover {{ border-color:{PALETTE['aqua']}; color:{PALETTE['ink']}; background:{PALETTE['aqua_soft']}; }}
         .primary-action button {{ background:{PALETTE['aqua']} !important; border-color:{PALETTE['aqua']} !important; color:white !important; }}
@@ -121,7 +134,7 @@ def css() -> None:
         a {{ color:{PALETTE['aqua_hover']} !important; }}
         section[data-testid="stSidebar"] div[role="radiogroup"] label {{ border-radius:999px; padding:.4rem .6rem; margin:.08rem 0; }}
         section[data-testid="stSidebar"] div[role="radiogroup"] label:has(input:checked) {{ background:{PALETTE['aqua_soft']}; border-left:3px solid {PALETTE['aqua']}; color:{PALETTE['ink']}; font-weight:720; }}
-        @media (max-width:900px) {{ .login-inner {{ grid-template-columns:1fr; gap:2rem; }} .numbers, .metric-grid, .stepper {{ grid-template-columns:1fr 1fr; }} h1 {{ font-size:2rem; }} .login-line {{ font-size:2.45rem; }} }}
+        @media (max-width:900px) {{ .login-inner, .radar-hero {{ grid-template-columns:1fr; gap:2rem; }} .numbers, .metric-grid, .stepper, .pipeline {{ grid-template-columns:1fr 1fr; }} h1 {{ font-size:2rem; }} .login-line {{ font-size:2.45rem; }} }}
         </style>
         """,
         unsafe_allow_html=True,
@@ -270,6 +283,7 @@ def sidebar() -> None:
     with st.sidebar:
         st.markdown(f"<div class='brand'>{tr('app_name')}</div><div class='brand-small'>{tr('app_subtitle')}</div>", unsafe_allow_html=True)
         st.write("")
+        st.markdown(f"<div class='nav-section'>{tr('portfolio_management')}</div>", unsafe_allow_html=True)
         current = st.session_state.current_page if st.session_state.current_page in visible else "portfolio"
         selected = st.radio(tr("portfolio"), visible, index=visible.index(current), format_func=lambda key: labels[key], label_visibility="collapsed")
         if selected != current:
@@ -278,6 +292,10 @@ def sidebar() -> None:
             st.session_state.current_page = selected
             st.rerun()
         st.write("")
+        st.markdown(f"<div class='nav-section'>{tr('market_intelligence')}</div>", unsafe_allow_html=True)
+        if st.button(tr("capital_market_radar"), width="stretch"):
+            st.session_state.current_page = "market_radar"
+            st.rerun()
         st.write("")
         st.caption(tr("current_user"))
         user = st.session_state.get("user", {})
@@ -297,14 +315,15 @@ def global_header() -> None:
         "portfolio": tr("portfolio"),
         "upload": tr("upload_financial_data"),
         "company_detail": tr("company_dashboard"),
+        "market_radar": tr("capital_market_radar"),
     }
     periods = list(reversed(db.PERIODS))
     left, right = st.columns([5, 1.35])
     with left:
-        eyebrow = tr("company") if st.session_state.current_page == "company_detail" else st.session_state.selected_quarter
+        eyebrow = tr("company") if st.session_state.current_page == "company_detail" else tr("market_intelligence") if st.session_state.current_page == "market_radar" else st.session_state.selected_quarter
         st.markdown(f"<div class='eyebrow'>{eyebrow}</div><h1>{titles.get(st.session_state.current_page, tr('portfolio_overview'))}</h1>", unsafe_allow_html=True)
     with right:
-        if st.session_state.current_page != "company_detail":
+        if st.session_state.current_page not in {"company_detail", "market_radar"}:
             selected = st.selectbox(tr("quarter"), periods, index=periods.index(st.session_state.selected_quarter) if st.session_state.selected_quarter in periods else 0)
             if selected != st.session_state.selected_quarter:
                 st.session_state.selected_quarter = selected
@@ -980,6 +999,230 @@ def render_financial_data_management(company_id: int, period: str, scope: str, c
             st.rerun()
 
 
+def radar_date(value: object) -> str:
+    dt = parse_dt(value)
+    if dt is None:
+        return "—"
+    return dt.strftime("%Y/%m/%d")
+
+
+def radar_datetime(value: object) -> str:
+    dt = parse_dt(value)
+    if dt is None:
+        return "尚未同步" if lang() == "zh" else "Not synced"
+    return dt.strftime("%Y/%m/%d %H:%M") if lang() == "zh" else dt.strftime("%b %d, %Y %H:%M").replace(" 0", " ")
+
+
+def radar_money(value: object, digits: int = 0) -> str:
+    if value is None or pd.isna(value):
+        return "—"
+    return f"{float(value):,.{digits}f}"
+
+
+def radar_pct(value: object) -> str:
+    return "—" if value is None or pd.isna(value) else f"{float(value) * 100:+.1f}%"
+
+
+def source_column_config() -> dict[str, Any]:
+    return {"來源": st.column_config.LinkColumn("來源", display_text="官方來源 ↗")}
+
+
+def render_source_panel(status: pd.DataFrame, links: list[tuple[str, str, str]]) -> None:
+    st.markdown(f"## {tr('data_sources')}")
+    if not status.empty:
+        display = status[["source_code", "dataset_code", "status", "record_count", "finished_at", "source_date", "error_message"]].copy()
+        display["finished_at"] = display["finished_at"].apply(radar_datetime)
+        display = display.rename(columns={"source_code": tr("institution"), "dataset_code": tr("dataset"), "status": tr("status"), "record_count": tr("row_count"), "finished_at": tr("last_synced"), "source_date": tr("source_date"), "error_message": tr("error_message")})
+        st.dataframe(display, hide_index=True, width="stretch")
+    cols = st.columns(min(len(links), 4) or 1)
+    for idx, (label, _, url) in enumerate(links):
+        with cols[idx % len(cols)]:
+            st.link_button(label, url, width="stretch")
+
+
+def render_watchlist_controls(frame: pd.DataFrame, code_col: str = "company_code") -> None:
+    if frame.empty or code_col not in frame.columns:
+        return
+    options = frame[code_col].dropna().astype(str).drop_duplicates().tolist()
+    if not options:
+        return
+    with st.expander(tr("watchlist_settings")):
+        selected = st.selectbox(tr("choose_company"), options, format_func=lambda code: f"{code} {frame[frame[code_col].astype(str) == code]['company_name'].iloc[0]}")
+        current = frame[frame[code_col].astype(str) == selected].iloc[0]
+        watched = bool(current.get("watched", 0))
+        note = st.text_input(tr("watch_note"), value=str(current.get("watch_note") or ""), key=f"watch-note-{code_col}-{selected}")
+        label = "★ " + tr("remove_watch") if watched else "☆ " + tr("add_watch")
+        if st.button(label, key=f"watch-toggle-{code_col}-{selected}"):
+            market_data.set_watchlist(selected, not watched, note)
+            st.rerun()
+
+
+def radar_table(frame: pd.DataFrame, columns: list[str], rename: dict[str, str], code_col: str = "company_code") -> None:
+    if frame.empty:
+        st.info(tr("empty_table_hint"))
+        return
+    display = frame.copy()
+    if "watched" in display.columns:
+        display["watch"] = display["watched"].apply(lambda value: "★" if int(value or 0) else "☆")
+    if "monthly_yoy" in display.columns:
+        display["monthly_yoy"] = display["monthly_yoy"].apply(radar_pct)
+    if "ytd_yoy" in display.columns:
+        display["ytd_yoy"] = display["ytd_yoy"].apply(radar_pct)
+    for money_col in ["capital_thousand", "auction_shares", "minimum_bid_price", "minimum_winning_price", "maximum_winning_price", "weighted_average_bid_price", "actual_underwriting_price", "reference_price"]:
+        if money_col in display.columns:
+            display[money_col] = display[money_col].apply(lambda value: radar_money(value, 2 if money_col.endswith("price") or money_col == "reference_price" else 0))
+    for date_col in ["first_seen_at", "application_date", "review_committee_date", "board_approval_date", "regulator_record_date", "listing_date", "registration_date", "auction_start_date", "auction_end_date", "opening_date", "listing_or_delivery_date"]:
+        if date_col in display.columns:
+            display[date_col] = display[date_col].apply(radar_date)
+    if "source_url" in display.columns:
+        display["source_url"] = display["source_url"].fillna("")
+    selected = [col for col in columns if col in display.columns]
+    output = display[selected].rename(columns=rename)
+    st.dataframe(output, hide_index=True, width="stretch", column_config=source_column_config())
+    render_watchlist_controls(frame, code_col)
+
+
+def capital_market_radar_page() -> None:
+    db.init_app_db()
+    if not st.session_state.get("market_radar_auto_refreshed"):
+        with st.spinner(tr("refreshing_market_data")):
+            st.session_state.market_radar_last_refresh_result = market_data.maybe_refresh_market_data()
+        st.session_state.market_radar_auto_refreshed = True
+
+    status = market_data.market_source_status()
+    last_sync = market_data.last_successful_refresh()
+    st.markdown(
+        f"""
+        <div class="radar-hero">
+          <div>
+            <div class="eyebrow">{tr('official_public_data')}</div>
+            <h1>{tr('capital_market_radar')}</h1>
+            <p class="subtle">{tr('capital_market_subtitle')}</p>
+            <p class="subtle">{tr('capital_market_support')}</p>
+          </div>
+          <div class="radar-actions">
+            <div class="subtle">{tr('last_synced')}</div>
+            <h3>{radar_datetime(last_sync.isoformat() if last_sync else None)}</h3>
+          </div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+    action_col, link_col = st.columns([1, 1])
+    with action_col:
+        if st.button(tr("refresh_now"), width="stretch"):
+            with st.spinner(tr("refreshing_market_data")):
+                st.session_state.market_radar_last_refresh_result = market_data.refresh_market_data()
+            st.rerun()
+    with link_col:
+        st.link_button(tr("official_ipo_hub"), twse.IPO_HUB_URL, width="stretch")
+
+    filter_cols = st.columns([2.2, 1.4, 1, 1])
+    with filter_cols[0]:
+        search = st.text_input(tr("radar_search"))
+    with filter_cols[1]:
+        range_label = st.radio(tr("time_range"), ["7D", "30D", "90D", "All"], horizontal=True, index=1)
+    with filter_cols[2]:
+        watch_only = st.checkbox(tr("watchlist_only"))
+    with filter_cols[3]:
+        high_growth_only = st.checkbox(tr("high_growth_only"))
+    days = None if range_label == "All" else int(range_label.rstrip("D"))
+
+    tabs = st.tabs([tr("overview"), tr("recent_public_companies"), tr("ipo_progress"), tr("emerging_activity"), tr("auction_events")])
+    with tabs[0]:
+        radar_overview_tab(days or market_data.RECENT_DAYS_DEFAULT, search, watch_only, high_growth_only, status)
+    with tabs[1]:
+        radar_public_companies_tab(days, search, watch_only, high_growth_only, status)
+    with tabs[2]:
+        radar_ipo_tab(search, watch_only, status)
+    with tabs[3]:
+        radar_emerging_tab(days, search, watch_only, status)
+    with tabs[4]:
+        radar_auction_tab(search, watch_only, status)
+
+
+def radar_overview_tab(days: int, search: str, watch_only: bool, high_growth_only: bool, status: pd.DataFrame) -> None:
+    summary = market_data.radar_summary(days)
+    number_row(
+        [
+            (str(summary["recent_public"]), tr("recent_public_metric")),
+            (str(summary["active_ipo"]), tr("active_ipo_metric")),
+            (str(summary["recent_emerging"]), tr("recent_emerging_metric")),
+            (str(summary["upcoming_auction"]), tr("upcoming_auction_metric")),
+        ]
+    )
+    st.markdown(f"## {tr('latest_changes')}")
+    changes = market_data.market_changes(days)
+    if changes.empty:
+        st.info(tr("no_recent_changes"))
+    else:
+        for _, row in changes.head(12).iterrows():
+            badge = tr(str(row["event_type"]).lower()) if str(row["event_type"]).lower() in {"new_public_company", "new_ipo_application", "ipo_stage_changed", "new_emerging_registration", "new_auction", "auction_started", "auction_result_updated", "listing_date_updated", "revenue_data_updated"} else row["event_type"]
+            st.markdown(
+                f"""
+                <div class="change-item">
+                  <div><span class="badge new">{html.escape(str(badge))}</span></div>
+                  <div>
+                    <div class="change-company">{html.escape(str(row.get('company_name') or row.get('company_code') or '-'))}</div>
+                    <div class="subtle">{html.escape(str(row.get('old_value') or ''))} → {html.escape(str(row.get('new_value') or ''))}</div>
+                  </div>
+                  <a href="{html.escape(str(row.get('source_url') or '#'))}" target="_blank">官方來源 ↗</a>
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
+    st.markdown(f"## {tr('market_pipeline')}")
+    counts = market_data.pipeline_counts()
+    html_steps = "".join(f"<div class='pipeline-step'><div class='count'>{count}</div><div>{html.escape(stage)}</div></div>" for stage, count in counts.items())
+    st.markdown(f"<div class='pipeline'>{html_steps}</div>", unsafe_allow_html=True)
+    if search:
+        st.markdown(f"## {tr('company_search_results')}")
+        lookup = market_data.company_lookup(search)
+        for label, frame in [(tr("recent_public_companies"), lookup["public_companies"]), (tr("ipo_progress"), lookup["ipo_applications"]), (tr("emerging_activity"), lookup["emerging_registrations"]), (tr("auction_events"), lookup["auction_events"])]:
+            st.markdown(f"### {label}")
+            radar_table(frame.head(20), ["watch", "company_code", "company_name", "normalized_stage", "revenue_month", "monthly_yoy", "status", "source_url"], {"watch": tr("watch"), "company_code": tr("code"), "company_name": tr("company_name"), "normalized_stage": tr("current_stage"), "revenue_month": tr("latest_revenue_month"), "monthly_yoy": tr("monthly_revenue_yoy"), "status": tr("status"), "source_url": tr("source")})
+    upcoming = market_data.upcoming_auctions()
+    if not upcoming.empty:
+        st.markdown(f"## {tr('upcoming_auctions')}")
+        radar_table(upcoming, ["watch", "company_name", "security_code", "auction_start_date", "auction_end_date", "minimum_bid_price", "auction_shares", "lead_underwriter", "source_url"], {"watch": tr("watch"), "company_name": tr("company"), "security_code": tr("code"), "auction_start_date": tr("auction_start"), "auction_end_date": tr("auction_end"), "minimum_bid_price": tr("minimum_bid_price"), "auction_shares": tr("auction_shares"), "lead_underwriter": tr("lead_underwriter"), "source_url": tr("source")}, "security_code")
+    render_source_panel(status, [(tr("official_ipo_hub"), "TWSE/MOPS", twse.IPO_HUB_URL)])
+
+
+def radar_public_companies_tab(days: int | None, search: str, watch_only: bool, high_growth_only: bool, status: pd.DataFrame) -> None:
+    frame = market_data.public_companies(days, search, watch_only, high_growth_only)
+    if not frame.empty:
+        frame["growth_tag"] = frame.apply(lambda row: tr("high_growth") if (pd.notna(row.get("monthly_yoy")) and row.get("monthly_yoy") > market_data.HIGH_GROWTH_THRESHOLD) or (pd.notna(row.get("ytd_yoy")) and row.get("ytd_yoy") > market_data.HIGH_GROWTH_THRESHOLD) else "", axis=1)
+    radar_table(frame, ["watch", "growth_tag", "company_code", "company_name", "capital_thousand", "business_description", "revenue_month", "monthly_yoy", "ytd_yoy", "first_seen_at", "source_url"], {"watch": tr("watch"), "growth_tag": tr("key_observation"), "company_code": tr("code"), "company_name": tr("company_name"), "capital_thousand": tr("capital_thousand"), "business_description": tr("main_business"), "revenue_month": tr("latest_revenue_month"), "monthly_yoy": tr("monthly_revenue_yoy"), "ytd_yoy": tr("ytd_revenue_yoy"), "first_seen_at": tr("first_seen_at"), "source_url": tr("source")})
+    render_source_panel(status[status["dataset_code"].isin(["mops_public_company_basic", "mops_public_company_revenue"])] if not status.empty else status, [(tr("mops_public_company_basic"), "MOPS", mops.PUBLIC_COMPANY_URL), (tr("mops_public_company_revenue"), "MOPS", mops.PUBLIC_REVENUE_URL)])
+
+
+def radar_ipo_tab(search: str, watch_only: bool, status: pd.DataFrame) -> None:
+    cols = st.columns([1, 1, 1])
+    with cols[0]:
+        market = st.selectbox(tr("market"), ["all", "上市", "上櫃"], format_func=lambda value: tr("all") if value == "all" else value)
+    with cols[1]:
+        stage = st.selectbox(tr("stage"), ["all", "已申請", "審議會", "董事會通過", "備查 / 核准", "已掛牌"], format_func=lambda value: tr("all") if value == "all" else value)
+    with cols[2]:
+        underwriter = st.text_input(tr("lead_underwriter"))
+    frame = market_data.ipo_applications(search, market, stage, underwriter, watch_only)
+    radar_table(frame, ["watch", "market", "company_code", "company_name", "application_date", "chairman", "capital_thousand", "normalized_stage", "review_committee_date", "board_approval_date", "listing_date", "lead_underwriter", "note", "source_url"], {"watch": tr("watch"), "market": tr("market"), "company_code": tr("code"), "company_name": tr("company_name"), "application_date": tr("application_date"), "chairman": tr("chairman"), "capital_thousand": tr("application_capital_thousand"), "normalized_stage": tr("current_stage"), "review_committee_date": tr("review_committee_date"), "board_approval_date": tr("board_approval_date"), "listing_date": tr("listing_date"), "lead_underwriter": tr("lead_underwriter"), "note": tr("notes"), "source_url": tr("source")})
+    render_source_panel(status[status["dataset_code"].isin(["twse_applylisting_local", "tpex_esb_applicant_companies"])] if not status.empty else status, [(tr("twse_applylisting_local"), "TWSE", twse.APPLY_LISTING_LOCAL_URL), (tr("tpex_esb_applicant_companies"), "TPEx", tpex.APPLY_LISTING_URL)])
+
+
+def radar_emerging_tab(days: int | None, search: str, watch_only: bool, status: pd.DataFrame) -> None:
+    frame = market_data.emerging_registrations(days, search, watch_only)
+    radar_table(frame, ["watch", "company_code", "company_name", "registration_date", "chairman", "capital_thousand", "reference_price", "main_business", "lead_recommending_broker", "source_url"], {"watch": tr("watch"), "company_code": tr("code"), "company_name": tr("company_name"), "registration_date": tr("registration_date"), "chairman": tr("chairman"), "capital_thousand": tr("capital_thousand"), "reference_price": tr("registration_reference_price"), "main_business": tr("main_business"), "lead_recommending_broker": tr("lead_recommending_broker"), "source_url": tr("source")})
+    st.caption(tr("emerging_price_note"))
+    render_source_panel(status[status["dataset_code"].isin(["tpex_esb_recommended_dealer"])] if not status.empty else status, [(tr("tpex_esb_recommended_dealer"), "TPEx", tpex.EMERGING_RECOMMENDED_DEALER_URL)])
+
+
+def radar_auction_tab(search: str, watch_only: bool, status: pd.DataFrame) -> None:
+    show_all = st.checkbox(tr("show_all_securities"))
+    frame = market_data.auction_events(search, show_all, watch_only)
+    radar_table(frame, ["watch", "company_name", "security_code", "market", "auction_start_date", "auction_end_date", "opening_date", "auction_shares", "minimum_bid_price", "minimum_winning_price", "maximum_winning_price", "weighted_average_bid_price", "actual_underwriting_price", "lead_underwriter", "listing_or_delivery_date", "status", "source_url"], {"watch": tr("watch"), "company_name": tr("company"), "security_code": tr("code"), "market": tr("market"), "auction_start_date": tr("auction_start"), "auction_end_date": tr("auction_end"), "opening_date": tr("opening_date"), "auction_shares": tr("auction_shares"), "minimum_bid_price": tr("minimum_bid_price"), "minimum_winning_price": tr("minimum_winning_price"), "maximum_winning_price": tr("maximum_winning_price"), "weighted_average_bid_price": tr("weighted_average_bid_price"), "actual_underwriting_price": tr("actual_underwriting_price"), "lead_underwriter": tr("lead_underwriter"), "listing_or_delivery_date": tr("listing_or_delivery_date"), "status": tr("status"), "source_url": tr("source")}, "security_code")
+    render_source_panel(status[status["dataset_code"].isin(["twse_auction"])] if not status.empty else status, [(tr("twse_auction"), "TWSE", twse.AUCTION_URL)])
+
+
 def render_performance_summary(hist: pd.DataFrame, period: str, scope: str) -> None:
     insights = company_insights(hist, period, scope)
     if not insights:
@@ -1056,6 +1299,8 @@ def render_current_page() -> None:
         upload_page()
     elif page == "company_detail":
         company_detail_page()
+    elif page == "market_radar":
+        capital_market_radar_page()
     else:
         navigate_to("overview")
 
